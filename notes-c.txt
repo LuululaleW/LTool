@@ -1,0 +1,368 @@
+# notes-c.txt — Agent C: Lua Runner + AI Agent (opencode default)
+# Proyek: Libtool 1.0-dev, ~/workspace/libtool-1.0-dev/Libtool
+# Tanggal: 29 Nov 2026, 23:43-23:59 WIB
+# ATURAN: file Main.cpp, ClassesTab.cpp, CMakeLists.txt, build.gradle
+# TIDAK diubah. Integrasi di bawah ini berupa snippet untuk parent.
+
+================================================================
+1. FILE YANG DIBUAT (baru semua; tidak ada file lama yang diubah)
+================================================================
+[1] app/src/main/jni/lua/src/*.c (32 file) + *.h (27 file) — Lua 5.4.7
+    vendored. Sumber: https://www.lua.org/ftp/lua-5.4.7.tar.gz
+    SHA-256 tarball: 9fbf5e28ef86c69858f6d3d34eccc32e911c1a28b4120ff3e84aaa70cfbf1e30
+    Download BERHASIL di VM (374.097 byte). Yang dibuang: lua.c, luac.c
+    (punya main(), bukan library), Makefile, file test. lua.hpp tidak
+    disalin (tidak dibutuhkan; LuaRunner pakai C API).
+    Total tree: 940 KB di disk.
+[2] app/src/main/jni/lua/README-LUA.txt — versi, URL, daftar buangan,
+    flag compile (-DLUA_USE_POSIX), catatan upgrade ke 5.4.8/5.4.9.
+[3] app/src/main/jni/Tool/LuaRunner.h (68 baris) + LuaRunner.cpp (506 baris)
+    namespace LuaRunner: Init/Shutdown/RunString/RunFile/LastError/
+    GetOutputLog/ClearOutput/GetScript/SetScript/SaveScript/LoadScript.
+    Script tersimpan di <persistentDataPath>/lua_script.lua.
+    Binding `tool`: log, findClass, getMethods, call, patchReturnTrue,
+    restorePatch (bonus). Arg tool.call: string/number/boolean/enum-name,
+    boxing mengikuti ClassesTab::CallerView (bool di-box sebagai int 1/0).
+    Instance method: objek pertama dari Il2cpp::GC::FindObjects; bila
+    tidak ada live instance -> nil + log jelas "no live instance".
+    patchReturnTrue: implementasi NYATA via Patcher (movBool(true)+ret(),
+    pola sama persis dengan ClassesTab::PatcherView), hanya untuk return
+    System.Boolean; byte asli disimpan untuk tool.restorePatch.
+[4] app/src/main/jni/Tool/AiAgent.h (108 baris) + AiAgent.cpp (457 baris)
+    ProviderKind {Opencode, CustomOpenAI, LocalServer}; Config TANPA apiKey
+    (kind/baseUrl/model/opencodePath/localBinaryPath) -> ai_agent.json.
+    DiscoverModels: opencode via `<bin> models` (retry 1x, lihat riset)
+    + baca opencode.json; custom/local via GET {baseUrl}/models memakai
+    curl bila ada di HP (popen), parse {"data":[{"id"}]}.
+    RunHeadless: opencode = popen nyata `run --model <id> --dir <wd> prompt`
+    di getDataPath(); custom/local = MENGEMBALIKAN string perintah curl
+    lengkap (JUJUR: tidak ada HTTP client di native lib — JANGAN diklaim
+    berhasil sampai ada implementasi socket/JNI bridge).
+    BuildPrompt, WriteOpencodeJson (tanpa apiKey; pakai {env:LIBTOOL_AI_API_KEY}),
+    AgentsMdPath/DefaultAgentsMd/SaveAgentsMd/LoadAgentsMd.
+[5] app/src/main/java/imgui/il2cpp/tool/OpencodeInstaller.java (287 baris)
+    Download on-demand tarball 2.4.2 ke getExternalFilesDir()/opencode/,
+    verifikasi SHA-512 (base64 dari parent), extract .tgz via
+    GZIPInputStream + parser tar 512-byte sendiri (tanpa dependensi baru),
+    tolak path absolut/".."/symlink, chmod +x, hapus file parsial bila gagal.
+    Callback progress di main thread. TIDAK ada bundling ke APK.
+[6] app/src/main/java/imgui/il2cpp/tool/AiAgentConfig.java (158 baris)
+    apiKey HANYA di SharedPreferences app-private ("libtool_ai",
+    key "libtool_ai_api_key"); get/set/has/clearApiKey; TIDAK pernah di-log.
+    get/setBaseUrl, get/setLocalBinaryPath + pickLocalBinary
+    (ACTION_OPEN_DOCUMENT, requestCode 0xA101) + importLocalBinary
+    (copy ke getFilesDir()/local-ai/ + setExecutable).
+[7] app/src/main/assets/AGENTS.md (71 baris) — template AGENTS.md Libtool.
+    Catatan: AiAgent::DefaultAgentsMd() berisi duplikat SINGKAT template
+    yang sama (sengaja, agar native bisa menulis AGENTS.md tanpa assets).
+    Kalau template diubah, ubah KEDUANYA.
+[8] File ini (notes-c.txt).
+
+================================================================
+2. SNIPPET INTEGRASI UNTUK PARENT (tempel, jangan ketik ulang dari ingatan)
+================================================================
+--- (2a) CMakeLists.txt — tambahkan ke LOCAL_SRC_FILES: ---------------
+        Tool/LuaRunner.cpp
+        Tool/AiAgent.cpp
+        lua/src/lapi.c
+        lua/src/lauxlib.c
+        lua/src/lbaselib.c
+        lua/src/lcode.c
+        lua/src/lcorolib.c
+        lua/src/lctype.c
+        lua/src/ldblib.c
+        lua/src/ldebug.c
+        lua/src/ldo.c
+        lua/src/ldump.c
+        lua/src/lfunc.c
+        lua/src/lgc.c
+        lua/src/linit.c
+        lua/src/liolib.c
+        lua/src/llex.c
+        lua/src/lmathlib.c
+        lua/src/lmem.c
+        lua/src/loadlib.c
+        lua/src/lobject.c
+        lua/src/lopcodes.c
+        lua/src/loslib.c
+        lua/src/lparser.c
+        lua/src/lstate.c
+        lua/src/lstring.c
+        lua/src/lstrlib.c
+        lua/src/ltable.c
+        lua/src/ltablib.c
+        lua/src/ltm.c
+        lua/src/lundump.c
+        lua/src/lutf8lib.c
+        lua/src/lvm.c
+        lua/src/lzio.c
+    Lalu tambahkan SATU baris setelah include_directories(${SRC_DIR}):
+        add_compile_definitions(LUA_USE_POSIX)
+    (Alternatif: LUA_USE_LINUX. Jangan pakai LUA_USE_ANDROID — bukan
+    define resmi Lua. File .c Lua dikompilasi sebagai C oleh CMake
+    otomatis berdasarkan ekstensi .c.)
+
+--- (2b) Main.cpp — include (di dekat include Tool/Tool.h): ------------
+#include "Tool/LuaRunner.h"
+#include "Tool/AiAgent.h"
+
+--- (2c) Main.cpp — tab "Lua", di dalam ImGui::BeginTabBar("mainTabber"),
+         setelah tab "Dumper" (atau setelah "Settings"): ----------------
+        if (ImGui::BeginTabItem("Lua"))
+        {
+            static bool luaInit = false;
+            if (!luaInit) { luaInit = true; LuaRunner::Init(); LuaRunner::LoadScript(); }
+            static char scriptBuf[8192]{0};
+            static bool bufLoaded = false;
+            if (!bufLoaded)
+            {
+                bufLoaded = true;
+                std::string s = LuaRunner::GetScript();
+                strncpy(scriptBuf, s.c_str(), sizeof(scriptBuf) - 1);
+            }
+            ImGui::Text("Lua 5.4.7 — tool.log / findClass / getMethods / call / patchReturnTrue");
+            if (ImGui::InputTextMultiline("##luaScript", scriptBuf, sizeof(scriptBuf),
+                                          ImVec2(-1, ImGui::GetContentRegionAvail().y * 0.55f)))
+            {
+                LuaRunner::SetScript(scriptBuf);
+            }
+            if (ImGui::Button("Run", ImVec2(120, 0)))
+            {
+                LuaRunner::SetScript(scriptBuf);
+                LuaRunner::SaveScript();
+                LuaRunner::RunString(scriptBuf);
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Save", ImVec2(120, 0)))
+            {
+                LuaRunner::SetScript(scriptBuf);
+                LuaRunner::SaveScript();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Clear output", ImVec2(140, 0))) LuaRunner::ClearOutput();
+            ImGui::Separator();
+            ImGui::TextUnformatted(LuaRunner::GetOutputLog().c_str());
+            ImGui::EndTabItem();
+        }
+    CATATAN: LuaRunner hanya boleh dipanggil dari draw thread (lua_State
+    tidak thread-safe). Jangan panggil RunString dari thread lain.
+
+--- (2d) Main.cpp — tab "AI Agent", di dalam TabBar yang sama: ---------
+        if (ImGui::BeginTabItem("AI Agent"))
+        {
+            static AiAgent::Config cfg = AiAgent::LoadConfig();
+            static bool cfgLoaded = false;
+            if (!cfgLoaded) { cfgLoaded = true; cfg = AiAgent::LoadConfig(); }
+            static char baseUrlBuf[256]{0};
+            static bool urlLoaded = false;
+            if (!urlLoaded)
+            {
+                urlLoaded = true;
+                strncpy(baseUrlBuf, cfg.baseUrl.c_str(), sizeof(baseUrlBuf) - 1);
+            }
+            static std::vector<AiAgent::ModelInfo> models;
+            static int selectedModel = -1;
+
+            // Status opencode (path diisi Java via JNI/setter setelah install;
+            // sebelum ada JNI bridge, AiAgent::DefaultOpencodePath() dipakai)
+            bool installed = AiAgent::IsOpencodeInstalled(cfg);
+            ImGui::Text("opencode: %s", installed ? "installed" : "NOT installed");
+            ImGui::SameLine();
+            if (ImGui::Button(installed ? "Re-install" : "Install / Download"))
+            {
+                // TODO (parent/Java): panggil OpencodeInstaller.installAsync()
+                // dari MainActivity, lalu set cfg.opencodePath =
+                // OpencodeInstaller.binaryFile(ctx).getAbsolutePath()
+                // dan AiAgent::SaveConfig(cfg). JANGAN hardcode path di C++.
+            }
+            const char *providers[] = {"opencode (default)", "Custom OpenAI-compatible", "Local server"};
+            int kind = (int)cfg.kind;
+            if (ImGui::Combo("Provider", &kind, providers, 3))
+            {
+                cfg.kind = (AiAgent::ProviderKind)kind;
+                AiAgent::SaveConfig(cfg);
+            }
+            if (cfg.kind != AiAgent::ProviderKind::Opencode)
+            {
+                if (ImGui::InputText("Base URL", baseUrlBuf, sizeof(baseUrlBuf)))
+                {
+                    cfg.baseUrl = baseUrlBuf;
+                    AiAgent::SaveConfig(cfg);
+                }
+                ImGui::TextDisabled("API key is set in the Android settings (AiAgentConfig), never here.");
+            }
+            if (ImGui::Button("Discover Models"))
+            {
+                // TODO (parent): ambil apiKey in-memory dari AiAgentConfig
+                // via JNI dan panggil overload DiscoverModels(cfg, apiKey).
+                // Tanpa JNI bridge, panggil DiscoverModels(cfg) — custom/local
+                // tanpa key hanya jalan bila server tidak butuh auth.
+                models = AiAgent::DiscoverModels(cfg);
+                if (!models.empty()) selectedModel = 0;
+                std::string err = AiAgent::LastDiscoverError();
+                if (!err.empty()) LOGE("DiscoverModels: %s", err.c_str());
+            }
+            if (!models.empty())
+            {
+                std::vector<const char *> labels;
+                for (auto &m : models) labels.push_back(m.id.c_str());
+                if (ImGui::Combo("Model", &selectedModel, labels.data(), (int)labels.size()))
+                {
+                    cfg.model = models[selectedModel].id;
+                    AiAgent::SaveConfig(cfg);
+                }
+            }
+            else
+            {
+                ImGui::TextDisabled("No models yet — press Discover Models.");
+            }
+            ImGui::Separator();
+            ImGui::Text("AGENTS.md (opencode reads this automatically)");
+            static char agentsBuf[8192]{0};
+            static bool agentsLoaded = false;
+            if (!agentsLoaded)
+            {
+                agentsLoaded = true;
+                std::string a = AiAgent::LoadAgentsMd();
+                strncpy(agentsBuf, a.c_str(), sizeof(agentsBuf) - 1);
+            }
+            ImGui::InputTextMultiline("##agentsMd", agentsBuf, sizeof(agentsBuf), ImVec2(-1, 200));
+            if (ImGui::Button("Save AGENTS.md")) AiAgent::SaveAgentsMd(agentsBuf);
+            ImGui::SameLine();
+            if (ImGui::Button("Reset to default"))
+            {
+                std::string d = AiAgent::DefaultAgentsMd();
+                strncpy(agentsBuf, d.c_str(), sizeof(agentsBuf) - 1);
+                AiAgent::SaveAgentsMd(d);
+            }
+            ImGui::Separator();
+            ImGui::Text("Ask agent (headless run):");
+            static char taskBuf[1024]{0};
+            ImGui::InputTextMultiline("##aiTask", taskBuf, sizeof(taskBuf), ImVec2(-1, 100));
+            if (ImGui::Button("Run agent"))
+            {
+                // PERINGATAN: RunHeadless opencode bisa jalan LAMA (agent
+                // loop). Jalankan dari background thread, JANGAN dari draw
+                // thread — kalau tidak, menu freeze. Simpan hasilnya ke
+                // string lalu tampilkan di frame berikut.
+                // std::string out = AiAgent::RunHeadless(cfg, taskBuf, cfg.model);
+            }
+            ImGui::EndTabItem();
+        }
+    YANG BELUM ADA dan dibutuhkan parent: (i) JNI bridge MainActivity <->
+    native untuk: path biner opencode hasil install, apiKey in-memory
+    (AiAgentConfig.getApiKey()), dan tombol Install/Download; (ii) pemanggil
+    RunHeadless di background thread. Native tidak memanggil Java sendiri.
+
+--- (2e) Java — MainActivity (contoh pemakaian, bukan instruksi wajib):
+    OpencodeInstaller.installAsync(this, new OpencodeInstaller.Callback() {
+        public void onProgress(long d, long t) { /* update progress bar */ }
+        public void onDone(File bin) {
+            new AiAgentConfig(MainActivity.this).setOpencodePath(bin.getAbsolutePath());
+            // + teruskan path ke native via JNI bila bridge sudah ada
+        }
+        public void onError(String m) { /* toast/log */ }
+    });
+    // Pilih biner lokal: AiAgentConfig.pickLocalBinary(activity);
+    // di onActivityResult: new AiAgentConfig(this).importLocalBinary(this, data.getData());
+    // CATATAN: MainActivity.java TIDAK diubah oleh Agent C (di luar tugas).
+
+================================================================
+3. RISET OPENCODE (browser.search + baca docs, 29 Nov 2026 ~23:50 WIB)
+================================================================
+Sumber utama: https://dev.opencode.ai/docs/models/ ,
+https://dev.opencode.ai/docs/instructions (dok resmi OpenCode),
+plus artikel/cheat-sheet pihak ketiga (docs.bswen.com, computingforgeeks,
+github rapid-mlx, forge research notes).
+
+TERVERIFIKASI (dari docs resmi / sumber yang konsisten):
+[V1] `opencode run --model <provider/model> "<prompt>"` ada dan dipakai
+     untuk one-shot headless run. Contoh resmi di docs/models:
+     `opencode run --model anthropic/claude-sonnet-5-5 "Refactor parseToken"`.
+[V2] `opencode serve` ada (menjalankan server/TUI; di 2.x ada background
+     service `opencode service ...`).
+[V3] `opencode models` ADA sebagai subcommand CLI (bukan hanya /models di
+     TUI). Beberapa sumber independen memakainya (`opencode models`,
+     `opencode models openrouter`). Catatan: pada 2.0.26, panggilan pertama
+     setelah service start bisa mengembalikan daftar KOSONG — ulangi perintah
+     (diimplementasikan sebagai retry 1x di DiscoverModels).
+[V4] Format config 2.x: file `opencode.json`/`opencode.jsonc`, key PLURAL
+     `providers`, tiap provider: `package: "@opencode/ai/providers/openai-compatible"`,
+     `settings: { "baseURL": "https://.../v1" }`, `models: { "<id>": {...} }`,
+     dan root `"model": "<provider>/<id>"`. (Bukti: docs/models + contoh
+     Rapid-MLX untuk 2.x.) Format 1.x SINGULAR `provider` + `npm:
+     "@ai-sdk/openai-compatible"` + `options.baseURL` SUDAH TIDAK BERLAKU
+     untuk 2.x — jangan pakai bentuk 1.x di 2.4.2.
+[V5] AGENTS.md MEMANG dibaca otomatis: docs/instructions resmi —
+     "Add an AGENTS.md file to give OpenCode persistent project guidance",
+     dimuat dari working directory ke atas sampai project root + file global
+     `~/.config/opencode/AGENTS.md`; `CLAUDE.md` hanya fallback bila tidak
+     ada AGENTS.md. Jadi AGENTS.md di getDataPath() (working dir run)
+     akan terbaca oleh `opencode run` dari direktori itu.
+[V6] Custom provider OpenAI-compatible didukung (paket di atas); API key
+     TIDAK wajib di opencode.json — kredensial bisa lewat auth.json hasil
+     `/connect` atau env var. Bentuk `{env:VAR}` di options TERBUKTI untuk
+     1.x; untuk 2.x bentuknya belum dikonfirmasi (lihat A3).
+[V7] Tarball default (dari parent, sudah diverifikasi parent): 2.4.2,
+     unpacked 269.667.559 byte, 2 file, sha512 base64 tercantum di
+     OpencodeInstaller.java. TIDAK di-download di VM ini (instruksi tugas),
+     TIDAK di-bundle ke APK.
+
+ASUMSI / BELUM TERVERIFIKASI (jangan diklaim sebagai fakta):
+[A1] Flag persis `opencode run` di 2.4.2: `--model` terverifikasi; `--dir`
+     dipakai contoh pihak ketiga (`--dir /work`) tapi TIDAK terlihat di
+     docs resmi yang dibaca; flag non-interaktif lain (`--auto`, `--format`)
+     TIDAK diverifikasi untuk 2.4.2. Verifikasi di HP: `opencode run --help`.
+[A2] Format stdout `opencode models`: TIDAK ada satu pun sumber yang
+     menunjukkan contoh output persisnya. Parser di AiAgent.cpp sengaja
+     defensif (ambil token berbentuk provider/model); bisa gagal bila
+     output berupa JSON/table berbeda. Verifikasi di HP setelah install.
+[A3] `{env:LIBTOOL_AI_API_KEY}` di `providers.<x>.options.apiKey` (2.x):
+     pola `{env:...}` terverifikasi untuk 1.x; untuk 2.x belum ada bukti
+     langsung. Alternatif yang pasti jalan: user menjalankan `/connect`
+     sekali di TUI (kredensial ke auth.json) — sebutkan itu di UI.
+[A4] `opencode run` dari working dir = getDataPath() (persistentDataPath
+     Unity): asumsi arsitektur Libtool — AGENTS.md/opencode.json ditulis
+     ke sana oleh native; kalau opencode dijalankan dari direktori lain,
+     file itu tidak terbaca. Pastikan RunHeadless selalu cd ke sana
+     (sudah dilakukan di kode).
+[A5] Perilaku `curl` di HP: tidak ada jaminan biner curl tersedia di
+     semua Android; DiscoverModels/RunHeadless untuk custom/local akan
+     gagal rapi (pesan + perintah curl siap pakai) bila curl tidak ada.
+     Solusi permanen: JNI bridge ke HttpURLConnection atau socket native
+     — BELUM dibuat (di luar tugas Agent C).
+
+================================================================
+4. YANG TIDAK BISA DIVERIFIKASI (tanpa NDK / device / biner opencode)
+================================================================
+- Build NDK / CMake TIDAK dijalankan: tidak ada NDK di VM ini. Daftar file
+  .c Lua di snippet (2a) sudah dicocokkan dengan isi lua/src/ (32 file),
+  tapi compile tetap BELUM terbukti. Kemungkinan masalah kecil yang
+  mungkin muncul: (i) `LUA_USE_POSIX` butuh simbol Bionic tertentu
+  (popen/isatty) — bila gagal, hapus define itu; core Lua tetap jalan.
+  (ii) `nlohmann/json.hpp` include di AiAgent.cpp mengandalkan target
+  nlohmann_json yang sudah di-link di CMakeLists (sudah ada).
+- Perilaku runtime LuaRunner/AiAgent di HP (FindClass, GC::FindObjects,
+  Patcher, popen, opencode run) BELUM diuji — tidak ada device/game.
+- `opencode models` / `opencode run --help` di 2.4.2 arm64 BELUM dijalankan
+  (tarball tidak di-download di VM sesuai instruksi).
+- OpencodeInstaller.extractTgz + verifikasi SHA-512 BELUM diuji end-to-end
+  (tidak ada tarball di VM); logika parser tar ditulis dari spesifikasi
+  format tar (header 512 byte, ustar prefix, pax 'x'/'g' di-skip).
+- AiAgentConfig / OpencodeInstaller (Java) BELUM dikompilasi (tidak ada
+  Android SDK/Gradle di VM ini untuk build cepat); ditulis mengikuti gaya
+  MainActivity.java yang ada (tanpa library baru, tanpa dependensi Gradle).
+- AGENTS.md di assets/ vs DefaultAgentsMd() di C++: duplikasi singkat yang
+  disengaja — sinkronisasi manual (lihat butir 1[7]).
+
+================================================================
+5. SARAN TINDAK LANJUT UNTUK PARENT
+================================================================
+- Buat JNI bridge (tugas parent/Agent lain): set opencodePath + apiKey
+  in-memory; panggil installAsync dari MainActivity; jalankan RunHeadless
+  di background thread (jangan di draw thread).
+- Setelah install opencode di HP: jalankan `opencode run --help` dan
+  `opencode models`, lalu sesuaikan flag/parser (A1/A2) dan laporkan
+  hasilnya ke skill agar asumsi jadi fakta.
+- Bila curl tidak ada di HP target, ganti jalur custom/local dengan
+  HttpURLConnection lewat JNI (bukan menambah lib native).
