@@ -1,0 +1,6 @@
+# Tandai library vendor agar tidak dihitung sebagai kode proyek.
+app/src/main/jni/Frida/** linguist-vendored
+app/src/main/jni/Dobby/** linguist-vendored
+app/src/main/jni/imgui/** linguist-vendored
+app/src/main/jni/asmjit/** linguist-vendored
+app/src/main/jni/json/** linguist-vendored
