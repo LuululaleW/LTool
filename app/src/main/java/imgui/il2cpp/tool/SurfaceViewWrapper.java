@@ -9,6 +9,7 @@ import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
 import android.util.Log;
+import android.view.MotionEvent;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 
@@ -40,6 +41,22 @@ public class SurfaceViewWrapper extends SurfaceView implements SurfaceHolder.Cal
         getHolder().setFormat(PixelFormat.TRANSPARENT);
         setZOrderOnTop(true);
         getHolder().addCallback(this);
+        // Sentuhan harus bisa masuk ke view ini (dan fokus untuk keyboard
+        // InputText) — lihat REDESIGN §1 Lapisan A/B.
+        setFocusable(true);
+        setFocusableInTouchMode(true);
+    }
+
+    // REDESIGN §1 Lapisan B: jembatan sentuh Java -> native (ImGui).
+    // Meneruskan pointer PERTAMA saja (getX(0)/getY(0)); multi-touch
+    // (pinch / drag dua jari) belum diteruskan di v2 — ImGui menu ini
+    // hanya butuh tap/drag satu jari, jadi batasan ini diterima.
+    // ACTION_DOWN=0, ACTION_UP=1, ACTION_MOVE=2, ACTION_CANCEL=3
+    // (nilai diteruskan mentah; pemetaan down/up ada di JNI Main.cpp).
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        NativeMethods.onTouchEvent(event.getActionMasked(), event.getX(0), event.getY(0));
+        return true;
     }
 
     /** Pause rendering (e.g. activity onPause). The thread is stopped. */

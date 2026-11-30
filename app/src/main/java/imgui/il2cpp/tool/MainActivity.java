@@ -3,6 +3,7 @@ package imgui.il2cpp.tool;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.PixelFormat;
 import android.os.Bundle;
@@ -143,6 +144,35 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Launch the SAF AGENTS.md picker. Called from native code via the
+     *  JNI bridge (Main.cpp, AiAgent::PickAgentsMdViaJava). @Keep: called
+     *  only from native code, so R8 must not strip/rename it. */
+    @Keep
+    public static void pickAgentsMd(Context ctx) {
+        if (!(ctx instanceof Activity)) return;
+        Activity activity = (Activity) ctx;
+        activity.runOnUiThread(() -> AgentsMdPicker.pickAgentsMd(activity));
+    }
+
+    /** Launch the SAF .lua script picker (gap-audit A3).
+     *  Called from native code via the JNI bridge (Main.cpp,
+     *  LuaScriptPickerViaJava). @Keep: called only from native code,
+     *  so R8 must not strip/rename it. */
+    @Keep
+    public static void pickLuaScript(Context ctx) {
+        if (!(ctx instanceof Activity)) return;
+        Activity activity = (Activity) ctx;
+        activity.runOnUiThread(() -> LuaScriptPicker.pickLuaScript(activity));
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (AgentsMdPicker.onActivityResult(this, requestCode, resultCode, data)) return;
+        if (LuaScriptPicker.onActivityResult(this, requestCode, resultCode, data)) return;
+        // (existing handlers, if any, go here)
+    }
+
     public static void startMenu(Context ctx) {
         WindowManager wm = ((Activity) ctx).getWindowManager();
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
@@ -150,8 +180,17 @@ public class MainActivity extends Activity {
                                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                                 0, 0,
                                                 WindowManager.LayoutParams.TYPE_APPLICATION,
-                                                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE |
-                                                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
+                                                // REDESIGN §1 Lapisan A: FLAG_NOT_TOUCHABLE |
+                                                // FLAG_NOT_FOCUSABLE DICABUT. Flag itu benar
+                                                // untuk mode inject (overlay di atas game;
+                                                // game yang menerima sentuhan, input di-hook
+                                                // di level libinput), tapi SALAH untuk jendela
+                                                // APK sendiri: tidak ada game di bawahnya, jadi
+                                                // sentuhan jatuh ke Activity kosong dan hilang.
+                                                // Tanpa FLAG_NOT_FOCUSABLE, keyboard juga bisa
+                                                // muncul untuk kolom InputText (editor Lua,
+                                                // Base URL AI). FLAG_LAYOUT_NO_LIMITS
+                                                // dipertahankan.
                                                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                                                 PixelFormat.TRANSPARENT);
         lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL;

@@ -1,48 +1,44 @@
 package imgui.il2cpp.tool;
 
-import android.app.Activity;
 import android.content.Context;
-import android.content.Intent;
 import android.content.SharedPreferences;
-import android.net.Uri;
 import android.util.Log;
 
-import java.io.File;
-import java.io.FileOutputStream;
+import androidx.annotation.Keep;
+
+import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.OutputStream;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
 
 /**
  * Stores AI-agent settings on the Java side.
  *
  * SECURITY — read this before touching this file:
- *  - The API key lives ONLY in app-private SharedPreferences
- *    ("libtool_ai" prefs, key "libtool_ai_api_key"). It is NEVER written
- *    to a JSON/config file, NEVER written to logcat, and NEVER passed to
- *    native code except in-memory for a single request.
- *  - Base URL and local-binary path are NOT secrets, so plain prefs are
- *    fine for them.
- *  - Picking a local AI binary: ACTION_OPEN_DOCUMENT lets the user choose
- *    any executable from storage; it is copied into the app-private
- *    getFilesDir()/local-ai/ directory and chmod +x'ed. The original
- *    document is never executed in place (storage permissions are
- *    unreliable for exec).
+ *  - Each custom provider's API key lives ONLY in app-private
+ *    SharedPreferences ("libtool_ai" prefs, key
+ *    "provider_key_&lt;name&gt;"). It is NEVER written to a JSON/config
+ *    file, NEVER written to logcat, and NEVER passed to native code
+ *    except in-memory for a single request/run.
+ *  - Provider names, types, base URLs and model ids are NOT secrets —
+ *    they live in ai_agent.json on the native side.
+ *  - There is NO single/global API key any more (removed 30 Nov 12:xx
+ *    WIB with the direct-chat mode), and NO local-AI-binary picker
+ *    (also removed — koreksi user 12:02 WIB).
  *
- * The native side (AiAgent::Config) mirrors baseUrl/model/paths but
- * never sees the key except as a transient parameter.
+ * The native side (AiAgent::Config) mirrors the provider list but
+ * never sees a key except as a transient parameter.
  */
 public class AiAgentConfig {
     private static final String TAG = "AiAgentConfig";
     private static final String PREFS = "libtool_ai";
-    private static final String KEY_API_KEY = "libtool_ai_api_key";
-    private static final String KEY_BASE_URL = "libtool_ai_base_url";
-    private static final String KEY_LOCAL_BINARY = "libtool_ai_local_binary";
-    private static final String KEY_PROVIDER_KIND = "libtool_ai_provider_kind";
-    private static final String KEY_MODEL = "libtool_ai_model";
+    private static final String KEY_PROVIDER_KEY_PREFIX = "provider_key_";
     private static final String KEY_OPENCODE_PATH = "libtool_ai_opencode_path";
-
-    public static final int PICK_LOCAL_AI_BINARY = 0xA101;
+    private static final String KEY_AGENTS_MD_PATH = "libtool_ai_agents_md_path";
+    private static final String KEY_AGENTS_MD_DISPLAY = "libtool_ai_agents_md_display";
 
     private final SharedPreferences prefs;
 
@@ -50,48 +46,111 @@ public class AiAgentConfig {
         prefs = ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
     }
 
-    // ---- API key: SharedPreferences only, never logged ----
-    public void setApiKey(String apiKey) {
-        prefs.edit().putString(KEY_API_KEY, apiKey == null ? "" : apiKey).apply();
+    // ---- Per-provider API key: SharedPreferences only, never logged ----
+    // One key per provider name, so providers never share a key.
+    private static String providerKeyPref(String providerName) {
+        return KEY_PROVIDER_KEY_PREFIX + (providerName == null ? "" : providerName);
     }
 
-    public String getApiKey() {
-        return prefs.getString(KEY_API_KEY, "");
+    public void setProviderApiKey(String providerName, String apiKey) {
+        prefs.edit().putString(providerKeyPref(providerName), apiKey == null ? "" : apiKey).apply();
     }
 
-    public boolean hasApiKey() {
-        String k = getApiKey();
+    public String getProviderApiKey(String providerName) {
+        return prefs.getString(providerKeyPref(providerName), "");
+    }
+
+    public boolean hasProviderApiKey(String providerName) {
+        String k = getProviderApiKey(providerName);
         return k != null && !k.isEmpty();
     }
 
-    public void clearApiKey() {
-        prefs.edit().remove(KEY_API_KEY).apply();
+    public void clearProviderApiKey(String providerName) {
+        prefs.edit().remove(providerKeyPref(providerName)).apply();
     }
 
-    // ---- Base URL / model / provider kind (not secrets) ----
-    public void setBaseUrl(String url) {
-        prefs.edit().putString(KEY_BASE_URL, url == null ? "" : url.trim()).apply();
+    // ---- Static JNI bridge (called ONLY from native code, Main.cpp) ----
+    // The "Add a custom provider" dialog edits the key in a password
+    // field; native code has no SharedPreferences access, so it calls
+    // these statics via the JNI bridge (WithAiAgentConfig pattern,
+    // Activity registered by MainActivity.onCreate).
+    // @Keep: R8 must not strip/rename them — they are only referenced
+    // from native code. The key is NEVER logged here.
+    @Keep
+    public static void setProviderApiKeyFromNative(Context ctx, String providerName, String apiKey) {
+        new AiAgentConfig(ctx).setProviderApiKey(providerName, apiKey);
     }
 
-    public String getBaseUrl() {
-        return prefs.getString(KEY_BASE_URL, "http://127.0.0.1:11434/v1");
+    @Keep
+    public static String getProviderApiKeyFromNative(Context ctx, String providerName) {
+        return new AiAgentConfig(ctx).getProviderApiKey(providerName);
     }
 
-    public void setModel(String model) {
-        prefs.edit().putString(KEY_MODEL, model == null ? "" : model.trim()).apply();
+    @Keep
+    public static boolean hasProviderApiKeyFromNative(Context ctx, String providerName) {
+        return new AiAgentConfig(ctx).hasProviderApiKey(providerName);
     }
 
-    public String getModel() {
-        return prefs.getString(KEY_MODEL, "");
+    @Keep
+    public static void clearProviderApiKeyFromNative(Context ctx, String providerName) {
+        new AiAgentConfig(ctx).clearProviderApiKey(providerName);
     }
 
-    /** 0 = Opencode, 1 = CustomOpenAI, 2 = LocalServer (mirrors AiAgent::ProviderKind). */
-    public void setProviderKind(int kind) {
-        prefs.edit().putInt(KEY_PROVIDER_KIND, kind).apply();
+    // ---- Opencode path bridge (gap-audit B2) ----
+    // Called ONLY from native code (Main.cpp, AiAgent::GetOpencodePathFromJava).
+    // Returns the path the installer saved, or "" when nothing installed.
+    @Keep
+    public static String getOpencodePathFromNative(Context ctx) {
+        return new AiAgentConfig(ctx).getOpencodePath();
     }
 
-    public int getProviderKind() {
-        return prefs.getInt(KEY_PROVIDER_KIND, 0);
+    // ---- Native HTTP client (gap-audit A1) ----
+    // Called ONLY from native code (Main.cpp, AiAgent::HttpGet) via
+    // HttpURLConnection — the native lib has no HTTP client of its own.
+    // Contract, mirroring AiAgent.h:
+    //   2xx            -> response body
+    //   other status   -> "HTTP_<code>: <error body>"
+    //   exception      -> null (native falls back to the curl command)
+    // The API key travels only as an Authorization header, never logged.
+    // Timeouts: connect 15 s, read 30 s (GET).
+    // (httpPostJsonFromNative DIHAPUS 30 Nov 12:xx WIB — tidak ada lagi
+    // chat custom /chat/completions dari native; opencode yang jalan.)
+    @Keep
+    public static String httpGetFromNative(Context ctx, String url, String apiKey) {
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(url).openConnection();
+            conn.setRequestMethod("GET");
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("Accept", "application/json");
+            if (apiKey != null && !apiKey.isEmpty()) {
+                conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+            }
+            return readHttpResult(conn);
+        } catch (Exception e) {
+            Log.w(TAG, "httpGet failed: " + url, e);
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+    }
+
+    private static String readHttpResult(HttpURLConnection conn) throws IOException {
+        int code = conn.getResponseCode();
+        InputStream in = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+        String body = "";
+        if (in != null) {
+            StringBuilder sb = new StringBuilder();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
+                char[] buf = new char[8192];
+                int n;
+                while ((n = r.read(buf)) != -1) sb.append(buf, 0, n);
+            }
+            body = sb.toString();
+        }
+        if (code >= 200 && code < 300) return body;
+        return "HTTP_" + code + ": " + body;
     }
 
     public void setOpencodePath(String path) {
@@ -104,55 +163,25 @@ public class AiAgentConfig {
         return ""; // caller falls back to AiAgent::DefaultOpencodePath()
     }
 
-    // ---- Local AI binary from storage ----
-    public String getLocalBinaryPath() {
-        return prefs.getString(KEY_LOCAL_BINARY, "");
+    // ---- AGENTS.md picked from storage (REDESIGN §9.2) ----
+    // Mirror of the native ai_agent.json fields (agentsMdPath /
+    // agentsMdDisplayPath) — Java-side record of the SAF pick, so the
+    // chosen path survives even if native config is reset. The real
+    // path is the app-private copy (getFilesDir()/agents-md/AGENTS.md);
+    // the display path is the original storage path shown in the UI.
+    public void setAgentsMdPath(String path) {
+        prefs.edit().putString(KEY_AGENTS_MD_PATH, path == null ? "" : path).apply();
     }
 
-    public void setLocalBinaryPath(String path) {
-        prefs.edit().putString(KEY_LOCAL_BINARY, path == null ? "" : path).apply();
+    public String getAgentsMdPath() {
+        return prefs.getString(KEY_AGENTS_MD_PATH, "");
     }
 
-    /** Launch the system file picker for an executable. Handle the result in onActivityResult. */
-    public static void pickLocalBinary(Activity activity) {
-        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);
-        intent.setType("*/*");
-        activity.startActivityForResult(intent, PICK_LOCAL_AI_BINARY);
+    public void setAgentsMdDisplayPath(String path) {
+        prefs.edit().putString(KEY_AGENTS_MD_DISPLAY, path == null ? "" : path).apply();
     }
 
-    /**
-     * Copy the picked document into app-private storage and make it
-     * executable. Returns the new private path, or null on failure.
-     * Call from onActivityResult with the returned Uri.
-     */
-    public String importLocalBinary(Context ctx, Uri uri) {
-        if (uri == null) return null;
-        File dir = new File(ctx.getFilesDir(), "local-ai");
-        if (!dir.mkdirs() && !dir.isDirectory()) {
-            Log.e(TAG, "cannot create local-ai dir");
-            return null;
-        }
-        String name = "local-ai";
-        String last = uri.getLastPathSegment();
-        if (last != null && !last.contains("/") && !last.contains("..")) name = last;
-        File dst = new File(dir, name);
-        try (InputStream in = ctx.getContentResolver().openInputStream(uri);
-             OutputStream out = new FileOutputStream(dst)) {
-            if (in == null) return null;
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) != -1) out.write(buf, 0, n);
-            out.flush();
-        } catch (IOException e) {
-            Log.e(TAG, "import local binary failed", e);
-            return null;
-        }
-        if (!dst.setExecutable(true, true)) {
-            Log.w(TAG, "setExecutable failed for " + dst.getAbsolutePath());
-        }
-        String path = dst.getAbsolutePath();
-        setLocalBinaryPath(path);
-        return path;
+    public String getAgentsMdDisplayPath() {
+        return prefs.getString(KEY_AGENTS_MD_DISPLAY, "");
     }
 }
