@@ -8,7 +8,9 @@
 // function pointer null sampai Il2cpp::Init() jalan — memanggilnya
 // tanpa game = crash), TIDAK memakai Util::FileWriter/FileReader
 // (butuh getDataPath), TIDAK memakai Tool::*, Esp::*, AiAgent::*
-// (kecuali DefaultAgentsMd() yang berupa string literal murni),
+// (kecuali DefaultAgentsMd() yang berupa string literal murni, dan
+// PickAgentsMdViaJava() + PickedAgentsMdDisplayPath() — lihat
+// PENGECUALIAN di bawah),
 // TIDAK memakai ModMenuGenerator::* (Generate/Save butuh
 // getPackageName/getDataPath), dan TIDAK memakai Keyboard::Open
 // (butuh TouchScreenKeyboard dari game).
@@ -29,6 +31,10 @@
 // Il2cpp — jadi aman di proses APK sendiri; bila lib jalan di proses
 // lain tanpa Activity terdaftar (mode inject), InstallOpencodeViaJava()
 // mengembalikan false dan tidak terjadi apa-apa.
+// PENGECUALIAN yang sama berlaku untuk AiAgent::PickAgentsMdViaJava()
+// (SAF picker AGENTS.md, diimplementasi di Main.cpp) dan
+// AiAgent::PickedAgentsMdDisplayPath() (memory-only, tanpa file I/O —
+// aman dipanggil dari DemoMode; lihat AiAgent.h).
 
 #include <string>
 

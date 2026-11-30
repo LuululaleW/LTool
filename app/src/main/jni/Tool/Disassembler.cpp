@@ -9,6 +9,8 @@
 
 #include "Disassembler.h"
 #include <cstdio>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #ifdef USE_FRIDA
 #include "frida-gum.h"
@@ -18,6 +20,33 @@ namespace Disassembler
 {
 namespace
 {
+
+// AUDIT (30 Nov 2026): Disassemble() used to hand an arbitrary methodPointer
+// straight to Capstone, which reads the bytes. A stale/bogus address (method
+// from a different Unity version, unloaded code) segfaulted the draw thread.
+// Probe the mapping with msync() first and clamp the length to the readable
+// pages; unreadable input yields "(unreadable address)" instead of a crash.
+size_t ReadableLength(const void *addr, size_t length)
+{
+    if (!addr || length == 0)
+        return 0;
+    const uintptr_t pageSize = (uintptr_t)sysconf(_SC_PAGESIZE);
+    if (pageSize == 0)
+        return 0;
+    const uintptr_t base = (uintptr_t)addr;
+    size_t readable = 0;
+    while (readable < length)
+    {
+        const uintptr_t page = (base + readable) & ~(pageSize - 1);
+        if (msync((void *)page, pageSize, MS_ASYNC) != 0)
+            break;
+        size_t chunk = pageSize - ((base + readable) & (pageSize - 1));
+        if (chunk > length - readable)
+            chunk = length - readable;
+        readable += chunk;
+    }
+    return readable;
+}
 
 std::string BytesToHex(const uint8_t *bytes, size_t count)
 {
@@ -87,12 +116,29 @@ std::vector<Insn> Disassemble(void *address, size_t length, int maxInsn)
     if (!address || length == 0 || maxInsn <= 0)
         return out;
 
+    // AUDIT: never disassemble bytes the process cannot read. Clamp to the
+    // readable prefix; if nothing is readable, report it instead of crashing.
+    length = ReadableLength(address, length);
+    if (length == 0)
+    {
+        Insn in;
+        in.address = reinterpret_cast<uint64_t>(address);
+        in.bytesHex = "";
+        in.mnemonic = "(unreadable address)";
+        in.operands = "";
+        out.push_back(std::move(in));
+        return out;
+    }
+
 #ifdef USE_FRIDA
     csh handle = 0;
 #ifdef __aarch64__
     cs_err err = cs_open(CS_ARCH_ARM64, CS_MODE_LITTLE_ENDIAN, &handle);
 #else
-    cs_err err = cs_open(CS_ARCH_ARM, CS_MODE_ARM, &handle);
+    // AUDIT: arm32 Unity code is usually Thumb (CS_MODE_THUMB); plain ARM
+    // mode mis-decodes it. Try Thumb first, fall back to ARM when it yields
+    // nothing — the old code only ever tried ARM.
+    cs_err err = cs_open(CS_ARCH_ARM, CS_MODE_THUMB, &handle);
 #endif
     if (err != CS_ERR_OK)
         return HexDumpInsn(address, length, maxInsn);
@@ -100,6 +146,20 @@ std::vector<Insn> Disassemble(void *address, size_t length, int maxInsn)
     cs_insn *insns = nullptr;
     size_t count = cs_disasm(handle, static_cast<const uint8_t *>(address), length,
                              reinterpret_cast<uint64_t>(address), 0, &insns);
+#ifndef __aarch64__
+    if (count == 0 || !insns)
+    {
+        // Retry as plain ARM before giving up and hex-dumping.
+        cs_free(insns, count);
+        insns = nullptr;
+        cs_close(&handle);
+        if (cs_open(CS_ARCH_ARM, CS_MODE_ARM, &handle) == CS_ERR_OK)
+        {
+            count = cs_disasm(handle, static_cast<const uint8_t *>(address), length,
+                              reinterpret_cast<uint64_t>(address), 0, &insns);
+        }
+    }
+#endif
     if (count == 0 || !insns)
     {
         cs_close(&handle);

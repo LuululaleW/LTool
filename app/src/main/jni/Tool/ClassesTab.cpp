@@ -732,10 +732,17 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
                 }
                 else if (type->isEnum())
                 {
-                    arrayParams[k] = type->getClass()
-                                         ->getField(param.value.c_str())
-                                         ->getStaticValue<ValueType<int>>()
-                                         .box(type->getClass());
+                    // UNITY-AUDIT §4.3(a): param.value diketik user; nama
+                    // enum salah -> getField() null -> nilai sampah.
+                    auto enumClass = type->getClass();
+                    auto enumField = enumClass ? enumClass->getField(param.value.c_str()) : nullptr;
+                    if (!enumField)
+                    {
+                        LOGE("Enum field not found: %s", param.value.c_str());
+                        hasParams = false;
+                        break;
+                    }
+                    arrayParams[k] = enumField->getStaticValue<ValueType<int>>().box(type->getClass());
                 }
                 else if (strcmp(type->getName(), "System.String") == 0)
                 {
@@ -771,8 +778,14 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
             LOGPTR(result);
             if (result && strcmp(method->getName(), ".ctor") != 0)
             {
-                auto resultType = Il2cpp::GetClassType(result->klass);
-                if (resultType->isPrimitive())
+                // UNITY-AUDIT §4.3(b): result->klass bisa null -> guard
+                // sebelum strcmp(getName()) — getName() null = crash.
+                auto resultType = result->klass ? Il2cpp::GetClassType(result->klass) : nullptr;
+                if (!resultType)
+                {
+                    callResults.at(method).push_back({"(null-result-type)", nullptr});
+                }
+                else if (resultType->isPrimitive())
                 {
                     std::vector<uintptr_t> visited;
                     auto j = result->dump(visited, 1);
@@ -1027,9 +1040,19 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
         {
             if (ImGui::Button("Restore"))
             {
-                memcpy(method->methodPointer, o.bytes.data(), o.bytes.size());
-                o.bytes.clear();
-                o.text.clear();
+                // UNITY-AUDIT §4.3(c): methodPointer null (method tanpa
+                // kode) atau bytes kosong -> memcpy(null) crash.
+                if (method && method->methodPointer && !o.bytes.empty())
+                {
+                    memcpy(method->methodPointer, o.bytes.data(), o.bytes.size());
+                    o.bytes.clear();
+                    o.text.clear();
+                }
+                else
+                {
+                    LOGE("Restore skipped: no valid patch bytes for %s",
+                         method ? (method->getName() ? method->getName() : "(null)") : "(null-method)");
+                }
             }
         }
     }
@@ -1056,9 +1079,18 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
         {
             if (!o.bytes.empty())
             {
-                memcpy(method->methodPointer, o.bytes.data(), o.bytes.size());
-                o.bytes.clear();
-                o.text.clear();
+                // UNITY-AUDIT §4.3(c): guard seperti tombol Restore di atas.
+                if (method && method->methodPointer)
+                {
+                    memcpy(method->methodPointer, o.bytes.data(), o.bytes.size());
+                    o.bytes.clear();
+                    o.text.clear();
+                }
+                else
+                {
+                    LOGE("Restore skipped: no valid patch bytes for %s",
+                         method ? (method->getName() ? method->getName() : "(null)") : "(null-method)");
+                }
             }
             else
             {
@@ -1164,7 +1196,14 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                         "EnumSelector",
                         [method, type](const std::string &result)
                         {
-                            int value = type->getClass()->getField(result.c_str())->getStaticValue<int>();
+                            auto enumClass = type->getClass();
+                            auto enumField = enumClass ? enumClass->getField(result.c_str()) : nullptr;
+                            if (!enumField)
+                            {
+                                LOGE("Enum field not found: %s", result.c_str());
+                                return;
+                            }
+                            int value = enumField->getStaticValue<int>();
 
                             using namespace asmjit;
                             Patcher p{method};
@@ -1365,6 +1404,10 @@ void ClassesTab::HookerView(Il2CppClass *klass, MethodInfo *method, const Method
 bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const MethodParamList &paramsInfo,
                               Il2CppObject *thiz, bool includeInflated)
 {
+    // UNITY-AUDIT §4.3(g): method datang dari seleksi UI (biasanya
+    // non-null), tapi satu guard di sini menutup semua deref di bawah.
+    if (!method)
+        return false;
     bool zeroPointer = method->methodPointer == nullptr;
 
     if (callResults.find(method) == callResults.end())
@@ -1577,6 +1620,40 @@ void ClassesTab::ToggleFavorite(Il2CppClass *klass)
     Tool::ConfigSave();
 }
 
+// "System" classes for the Options panel (§9.7): framework classes
+// the user did not write — Unity engine, Unity API, .NET BCL /
+// mscorlib, Mono runtime. Games' own classes live in Assembly-CSharp
+// (full names like "Player", "GameManager") and are never hidden.
+bool ClassesTab::IsSystemClass(Il2CppClass *klass)
+{
+    if (!klass)
+        return false;
+    const std::string name = klass->getFullName();
+    for (const char *prefix : {"UnityEngine.", "Unity.", "System.", "mscorlib.", "Mono."})
+    {
+        if (name.rfind(prefix, 0) == 0)
+            return true;
+    }
+    return false;
+}
+
+// Popup content for the "Options" button in Draw(). Every change
+// re-runs FilterClasses(), which rebuilds filteredClasses AND saves
+// class_tabs.json — these are live settings, not decoration.
+void ClassesTab::DrawListOptionsPanel()
+{
+    ImGui::TextDisabled("List display options (not patch settings)");
+    if (ImGui::Checkbox("Sort A-Z", &optionsSortAZ))
+        FilterClasses(filter);
+    if (ImGui::Checkbox("Favorites only", &optionsFavoritesOnly))
+        FilterClasses(filter);
+    if (ImGui::Checkbox("Hide system classes", &optionsHideSystem))
+        FilterClasses(filter);
+    ImGui::TextDisabled("System = UnityEngine.*, Unity.*, System.*, mscorlib, Mono.*");
+    if (optionsFavoritesOnly && favorites.empty())
+        ImGui::TextDisabled("No favorites yet — star a class with the star button first.");
+}
+
 void ClassesTab::DrawSplitLayout()
 {
     // Drop a selection that the current filter no longer shows.
@@ -1730,6 +1807,19 @@ void ClassesTab::Draw(int index, bool closeable)
         if (ImGui::Button("Filter Options"))
         {
             ImGui::OpenPopup("FilterOptions");
+        }
+        // List display options (REDESIGN §9.7): sort A-Z, favorites
+        // only, hide system classes. Separate from "Filter Options"
+        // (which is about the text filter); this is about the list.
+        ImGui::SameLine();
+        if (ImGui::Button("Options"))
+        {
+            ImGui::OpenPopup("ListOptions");
+        }
+        if (ImGui::BeginPopup("ListOptions"))
+        {
+            DrawListOptionsPanel();
+            ImGui::EndPopup();
         }
 
         {
@@ -1956,6 +2046,9 @@ void ensureIfValueType(Il2CppObject *currentObj, std::vector<std::string> &paths
 {
     if (currentObj == rootObj)
         return;
+    // UNITY-AUDIT §4.3(d): currentObj null masih crash (currentObj->klass).
+    if (!currentObj || !currentObj->klass)
+        return;
     bool isValueType = Il2cpp::GetClassType(currentObj->klass)->isValueType();
     if (isValueType)
     {
@@ -1970,7 +2063,12 @@ void ensureIfValueType(Il2CppObject *currentObj, std::vector<std::string> &paths
             iss >> _ >> val;
             void *unboxed = Il2cpp::GetUnboxedValue(currentObj);
             // object->setField(val.c_str(), unboxed);
+            // UNITY-AUDIT §4.3(e): dump() bisa mengembalikan null.
+            if (!beforeObject || !beforeObject->klass)
+                return;
             auto f = beforeObject->klass->getField(val.c_str());
+            if (!f)
+                return;
             Il2cpp::SetFieldValue(beforeObject, f, unboxed);
             ensureIfValueType(beforeObject, pathsButLast, rootObj);
         }
@@ -1983,7 +2081,12 @@ void ensureIfValueType(Il2CppObject *currentObj, std::vector<std::string> &paths
             iss >> _ >> val;
             void *unboxed = Il2cpp::GetUnboxedValue(currentObj);
             // object->setField(val.c_str(), unboxed);
+            // UNITY-AUDIT §4.3(e): guard seperti cabang beforeObject.
+            if (!rootObj || !rootObj->klass)
+                return;
             auto f = rootObj->klass->getField(val.c_str());
+            if (!f)
+                return;
             Il2cpp::SetFieldValue(rootObj, f, unboxed);
         }
     }
@@ -2003,7 +2106,9 @@ void ClassesTab::ImGuiJson(Il2CppObject *rootObj)
         ImGui::PushID(indentCounter);
 
         bool buttonPressed = false;
-        bool isValueType = Il2cpp::GetClassType(currentObj->klass)->isValueType();
+        // UNITY-AUDIT §4.3(d): currentObj bisa null (dataMap).
+        bool isValueType = currentObj && currentObj->klass &&
+                           Il2cpp::GetClassType(currentObj->klass)->isValueType();
         if (isLast && isValueType)
         {
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(222, 222, 222, 255));
@@ -2155,7 +2260,14 @@ void ClassesTab::ImGuiJson(Il2CppObject *rootObj)
                                 "EnumSelector",
                                 [fieldType, currentObj, field](const std::string &result)
                                 {
-                                    int value = fieldType->getClass()->getField(result.c_str())->getStaticValue<int>();
+                                    auto enumClass = fieldType->getClass();
+                                    auto enumField = enumClass ? enumClass->getField(result.c_str()) : nullptr;
+                                    if (!enumField)
+                                    {
+                                        LOGE("Enum field not found: %s", result.c_str());
+                                        return;
+                                    }
+                                    int value = enumField->getStaticValue<int>();
                                     Il2cpp::SetFieldValue(currentObj, field, &value);
                                     doRefresh = true;
                                 },
@@ -2390,6 +2502,13 @@ void ClassesTab::FilterClasses(const std::string &filter)
         if (/* Il2cpp::GetClassIsStatic(klass) || */ Il2cpp::GetClassIsEnum(klass))
             continue;
 
+        // List display options (§9.7): filter here, inside the loop,
+        // so the MAX_CLASSES cap counts only classes that stay visible.
+        if (optionsHideSystem && IsSystemClass(klass))
+            continue;
+        if (optionsFavoritesOnly && !IsFavorite(klass))
+            continue;
+
         if (filterByClass)
         {
             // if (klass->getFullName().find(filter) != std::string::npos)
@@ -2441,6 +2560,14 @@ void ClassesTab::FilterClasses(const std::string &filter)
             }
         }
     }
+    // List display options (§9.7): alphabetical order, applied after
+    // the filter loop. DrawSplitLayout() pins favorites on top but
+    // preserves this order inside each group, so both views stay A-Z.
+    if (optionsSortAZ)
+    {
+        std::sort(filteredClasses.begin(), filteredClasses.end(),
+                  [](Class a, Class b) { return a->getFullName() < b->getFullName(); });
+    }
     // Drop a split-layout selection that the new filter no longer shows.
     if (selectedClass &&
         std::find(filteredClasses.begin(), filteredClasses.end(), selectedClass) == filteredClasses.end())
@@ -2462,6 +2589,9 @@ void to_json(nlohmann::ordered_json &j, const ClassesTab &p)
     j["selectedImage"] = p.selectedImage->getName();
     j["splitLayout"] = p.splitLayout;
     j["favorites"] = p.favorites;
+    j["optionsSortAZ"] = p.optionsSortAZ;
+    j["optionsFavoritesOnly"] = p.optionsFavoritesOnly;
+    j["optionsHideSystem"] = p.optionsHideSystem;
 }
 
 void from_json(const nlohmann::ordered_json &j, ClassesTab &p)
@@ -2490,6 +2620,13 @@ void from_json(const nlohmann::ordered_json &j, ClassesTab &p)
             p.favorites.clear();
         }
     }
+    // List display options (§9.7): defensive reads, old files lack them.
+    if (j.contains("optionsSortAZ"))
+        j.at("optionsSortAZ").get_to(p.optionsSortAZ);
+    if (j.contains("optionsFavoritesOnly"))
+        j.at("optionsFavoritesOnly").get_to(p.optionsFavoritesOnly);
+    if (j.contains("optionsHideSystem"))
+        j.at("optionsHideSystem").get_to(p.optionsHideSystem);
     std::string selectedImage = j.at("selectedImage").get<std::string>();
     if (selectedImage.ends_with(".dll"))
     {

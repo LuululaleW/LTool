@@ -107,6 +107,17 @@ struct ClassesTab
     bool IsFavorite(Il2CppClass *klass) const;
     void ToggleFavorite(Il2CppClass *klass);
 
+    // List display options (REDESIGN §9.7) — settings for how the
+    // class LIST looks, NOT patch settings. Applied in FilterClasses()
+    // (where the list is built) and persisted in class_tabs.json.
+    // Tool::Init() re-runs FilterClasses() for every tab after load,
+    // so saved options take effect at startup.
+    bool optionsSortAZ = false;        // sort the class list A-Z
+    bool optionsFavoritesOnly = false; // show only starred classes
+    bool optionsHideSystem = false;    // hide UnityEngine./System./... classes
+    void DrawListOptionsPanel(); // popup content for the "Options" button in Draw()
+    static bool IsSystemClass(Il2CppClass *klass);
+
     int maxProgress = 0;
     int progress = 0;
     void Draw(int index = -1, bool closeable = false);

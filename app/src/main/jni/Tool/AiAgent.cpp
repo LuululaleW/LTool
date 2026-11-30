@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <unistd.h>
 
 namespace AiAgent
@@ -25,6 +26,14 @@ namespace AiAgent
                 return std::string();
             size_t b = s.find_last_not_of(" \t\r\n\"'`,");
             return s.substr(a, b - a + 1);
+        }
+
+        // Base URL tanpa trailing slash.
+        std::string StripTrailingSlash(std::string url)
+        {
+            while (!url.empty() && url.back() == '/')
+                url.pop_back();
+            return url;
         }
 
         bool FileExists(const std::string &path) { return access(path.c_str(), F_OK) == 0; }
@@ -152,12 +161,86 @@ namespace AiAgent
                 g_lastDiscoverError = std::string("GET /models JSON parse error: ") + e.what();
             }
         }
+
+        // baseURL untuk opencode.json: pastikan ada suffix /v1, KECUALI
+        // host resmi api.anthropic.com (opencode/Anthropic sudah
+        // memakai /v1 sendiri). JANGAN tambah /chat/completions.
+        std::string ProviderBaseUrl(const CustomProvider &p)
+        {
+            std::string url = StripTrailingSlash(p.baseUrl);
+            if (url.find("api.anthropic.com") != std::string::npos)
+                return url;
+            if (url.size() < 3 || url.compare(url.size() - 3, 3, "/v1") != 0)
+                url += "/v1";
+            return url;
+        }
     } // namespace
+
+    const char *ProviderTypeLabel(ProviderType type)
+    {
+        return type == ProviderType::Anthropic ? "Anthropic" : "OpenAI-compatible";
+    }
+
+    const CustomProvider *FindProvider(const Config &cfg, const std::string &name)
+    {
+        for (auto &p : cfg.providers)
+            if (p.name == name)
+                return &p;
+        return nullptr;
+    }
 
     std::string ConfigPath() { return Il2cpp::getDataPath() + "/ai_agent.json"; }
     std::string OpencodeJsonPath() { return Il2cpp::getDataPath() + "/opencode.json"; }
     std::string AgentsMdPath() { return Il2cpp::getDataPath() + "/AGENTS.md"; }
     std::string DefaultOpencodePath() { return Il2cpp::getDataPath() + "/opencode/opencode"; }
+
+    // Effective binary path (gap-audit B2, 30 Nov 11:53 WIB):
+    // cfg.opencodePath wins, else the path the Java installer saved
+    // to SharedPreferences (read live via the JNI bridge — a
+    // successful install is visible immediately without restarting),
+    // else the <dataPath> default.
+    static std::string EffectiveOpencodePath(const Config &cfg)
+    {
+        if (!cfg.opencodePath.empty())
+            return cfg.opencodePath;
+        std::string javaPath = GetOpencodePathFromJava();
+        if (!javaPath.empty())
+            return javaPath;
+        return DefaultOpencodePath();
+    }
+
+    bool IsValidThinking(const std::string &thinking)
+    {
+        return thinking == "Off" || thinking == "Low" || thinking == "Medium" || thinking == "High";
+    }
+
+    // In-memory pick (SetAgentsMdPath): effective immediately, even
+    // if persisting to ai_agent.json fails. Empty = not picked.
+    std::string g_pickedAgentsMdPath;
+    std::string g_pickedAgentsMdDisplayPath;
+
+    std::string PickedAgentsMdDisplayPath() { return g_pickedAgentsMdDisplayPath; }
+
+    std::string AgentsMdDisplayPath()
+    {
+        if (!g_pickedAgentsMdDisplayPath.empty())
+            return g_pickedAgentsMdDisplayPath;
+        Config cfg = LoadConfig();
+        if (!cfg.agentsMdDisplayPath.empty())
+            return cfg.agentsMdDisplayPath;
+        return AgentsMdPath();
+    }
+
+    void SetAgentsMdPath(const std::string &realPath, const std::string &displayPath)
+    {
+        g_pickedAgentsMdPath = realPath;
+        g_pickedAgentsMdDisplayPath = displayPath.empty() ? realPath : displayPath;
+        Config cfg = LoadConfig();
+        cfg.agentsMdPath = realPath;
+        cfg.agentsMdDisplayPath = g_pickedAgentsMdDisplayPath;
+        SaveConfig(cfg);
+        LOGD("AiAgent: AGENTS.md picked: %s", g_pickedAgentsMdDisplayPath.c_str());
+    }
 
     Config LoadConfig()
     {
@@ -168,16 +251,61 @@ namespace AiAgent
         try
         {
             auto j = nlohmann::json::parse(r.read());
-            if (j.contains("kind") && j["kind"].is_number_integer())
-                cfg.kind = static_cast<ProviderKind>(j["kind"].get<int>());
-            if (j.contains("baseUrl") && j["baseUrl"].is_string())
-                cfg.baseUrl = j["baseUrl"].get<std::string>();
+            // Field legacy "kind" (0/1/2) dan top-level "baseUrl" /
+            // "localBinaryPath" dari mode chat custom 11:58 WIB
+            // DIABAIKAN — tidak ada lagi mode itu (koreksi 12:02 WIB).
+            if (j.contains("providers") && j["providers"].is_array())
+            {
+                for (auto &pj : j["providers"])
+                {
+                    if (!pj.is_object())
+                        continue;
+                    CustomProvider p;
+                    if (pj.contains("name") && pj["name"].is_string())
+                        p.name = pj["name"].get<std::string>();
+                    if (p.name.empty())
+                        continue;
+                    if (pj.contains("type"))
+                    {
+                        if (pj["type"].is_number_integer())
+                            p.type = pj["type"].get<int>() == 1 ? ProviderType::Anthropic
+                                                                : ProviderType::OpenAiCompatible;
+                        else if (pj["type"].is_string())
+                        {
+                            std::string t = pj["type"].get<std::string>();
+                            if (t == "anthropic" || t == "Anthropic")
+                                p.type = ProviderType::Anthropic;
+                        }
+                    }
+                    if (pj.contains("baseUrl") && pj["baseUrl"].is_string())
+                        p.baseUrl = pj["baseUrl"].get<std::string>();
+                    if (pj.contains("models") && pj["models"].is_array())
+                    {
+                        for (auto &m : pj["models"])
+                        {
+                            if (!m.is_string())
+                                continue;
+                            std::string id = m.get<std::string>();
+                            if (!id.empty() &&
+                                std::find(p.models.begin(), p.models.end(), id) == p.models.end())
+                                p.models.push_back(id);
+                        }
+                    }
+                    if (!FindProvider(cfg, p.name))
+                        cfg.providers.push_back(p);
+                }
+            }
             if (j.contains("model") && j["model"].is_string())
                 cfg.model = j["model"].get<std::string>();
             if (j.contains("opencodePath") && j["opencodePath"].is_string())
                 cfg.opencodePath = j["opencodePath"].get<std::string>();
-            if (j.contains("localBinaryPath") && j["localBinaryPath"].is_string())
-                cfg.localBinaryPath = j["localBinaryPath"].get<std::string>();
+            if (j.contains("thinking") && j["thinking"].is_string() &&
+                IsValidThinking(j["thinking"].get<std::string>()))
+                cfg.thinking = j["thinking"].get<std::string>();
+            if (j.contains("agentsMdPath") && j["agentsMdPath"].is_string())
+                cfg.agentsMdPath = j["agentsMdPath"].get<std::string>();
+            if (j.contains("agentsMdDisplayPath") && j["agentsMdDisplayPath"].is_string())
+                cfg.agentsMdDisplayPath = j["agentsMdDisplayPath"].get<std::string>();
         }
         catch (const std::exception &e)
         {
@@ -190,66 +318,125 @@ namespace AiAgent
     void SaveConfig(const Config &cfg)
     {
         nlohmann::ordered_json j;
-        j["kind"] = static_cast<int>(cfg.kind);
-        j["baseUrl"] = cfg.baseUrl;
+        nlohmann::ordered_json provArr = nlohmann::ordered_json::array();
+        for (auto &p : cfg.providers)
+        {
+            nlohmann::ordered_json pj;
+            pj["name"] = p.name;
+            pj["type"] = static_cast<int>(p.type);
+            pj["baseUrl"] = p.baseUrl;
+            pj["models"] = p.models;
+            provArr.push_back(pj);
+        }
+        j["providers"] = provArr;
         j["model"] = cfg.model;
         j["opencodePath"] = cfg.opencodePath;
-        j["localBinaryPath"] = cfg.localBinaryPath;
+        j["thinking"] = cfg.thinking;
+        j["agentsMdPath"] = cfg.agentsMdPath;
+        j["agentsMdDisplayPath"] = cfg.agentsMdDisplayPath;
         // NOTE: no "apiKey" key — see AiAgent.h security note.
         Util::FileWriter w("ai_agent.json");
         if (w.exists())
             w.write(j.dump(2).c_str());
+        // Perbaikan B3 (dipulihkan 30 Nov 12:xx WIB): setiap simpan
+        // config, tulis ulang opencode.json dari cfg.providers supaya
+        // opencode bisa memakai provider custom yang baru ditambah.
+        WriteOpencodeJson(cfg);
     }
 
-    std::vector<ModelInfo> DiscoverModels(const Config &cfg) { return DiscoverModels(cfg, std::string()); }
-
-    std::vector<ModelInfo> DiscoverModels(const Config &cfg, const std::string &apiKey)
+    std::vector<ModelInfo> DiscoverModels(const Config &cfg)
     {
         g_lastDiscoverError.clear();
         std::vector<ModelInfo> list;
+        std::string firstError;
 
-        if (cfg.kind == ProviderKind::Opencode)
+        // (a) `opencode models` — needs the binary installed.
+        std::string bin = EffectiveOpencodePath(cfg);
+        if (FileExecutable(bin))
         {
-            // (a) `opencode models` — needs the binary installed.
-            std::string bin = cfg.opencodePath.empty() ? DefaultOpencodePath() : cfg.opencodePath;
-            if (FileExecutable(bin))
+            std::string out;
+            int rc = RunCapture(ShellQuote(bin) + " models 2>/dev/null", out);
+            if (rc == 0)
+                ParseOpencodeModelsOutput(out, list);
+            else
+                firstError = "opencode models exited non-zero; is the binary runnable on this device?";
+            // Known 2.x quirk: first `opencode models` after service
+            // start can return empty — retry once before giving up.
+            if (list.empty())
             {
-                std::string out;
-                int rc = RunCapture(ShellQuote(bin) + " models 2>/dev/null", out);
+                out.clear();
+                rc = RunCapture(ShellQuote(bin) + " models 2>/dev/null", out);
                 if (rc == 0)
                     ParseOpencodeModelsOutput(out, list);
-                else
-                    g_lastDiscoverError = "opencode models exited non-zero; is the binary runnable on this device?";
-                // Known 2.x quirk: first `opencode models` after service
-                // start can return empty — retry once before giving up.
-                if (list.empty())
-                {
-                    out.clear();
-                    rc = RunCapture(ShellQuote(bin) + " models 2>/dev/null", out);
-                    if (rc == 0)
-                        ParseOpencodeModelsOutput(out, list);
-                }
             }
-            else
-            {
-                g_lastDiscoverError = "opencode binary not found/executable at: " + bin +
-                                      " — use Install/Download in the AI Agent tab first.";
-            }
-            // (b) opencode.json in the working dir (custom providers
-            // declared there also surface here, no typing needed).
-            Util::FileReader r("opencode.json");
-            if (r.exists())
-                ParseOpencodeJsonModels(r.read(), list);
-            return list;
         }
+        else
+        {
+            firstError = "opencode binary not found/executable at: " + bin +
+                         " — use Install/Download in the AI Agent tab first.";
+        }
+        // (b) opencode.json in the working dir (custom providers
+        // declared there also surface here, no typing needed).
+        Util::FileReader r("opencode.json");
+        if (r.exists())
+            ParseOpencodeJsonModels(r.read(), list);
+        // (c) Each custom provider: GET {baseUrl}/models, surfaced as
+        // "<provider>/<model>". Key read in-memory from Java per
+        // provider, for this request only.
+        for (auto &p : cfg.providers)
+        {
+            if (p.baseUrl.empty())
+                continue;
+            std::string key = GetProviderApiKeyFromJava(p.name);
+            std::vector<std::string> ids = FetchModelsFromEndpoint(p.baseUrl, key);
+            for (auto &id : ids)
+                AddModel(list, p.name + "/" + id, p.name);
+            if (ids.empty() && !g_lastDiscoverError.empty() && firstError.empty())
+                firstError = p.name + ": " + g_lastDiscoverError;
+        }
+        if (list.empty() && !firstError.empty())
+            g_lastDiscoverError = firstError;
+        else if (!list.empty())
+            g_lastDiscoverError.clear();
+        return list;
+    }
 
-        // CustomOpenAI / LocalServer: GET {baseUrl}/models.
-        if (cfg.baseUrl.empty())
+    std::string LastDiscoverError() { return g_lastDiscoverError; }
+
+    std::vector<std::string> FetchModelsFromEndpoint(const std::string &baseUrl,
+                                                     const std::string &apiKey)
+    {
+        g_lastDiscoverError.clear();
+        std::vector<std::string> ids;
+        std::string url = StripTrailingSlash(baseUrl);
+        if (url.empty())
         {
             g_lastDiscoverError = "baseUrl is empty — set the server URL first.";
-            return list;
+            return ids;
         }
-        std::string cmd = BuildCurlModelsCommand(cfg, apiKey);
+        // (1) Real HTTP via the Java bridge (gap-audit A1). "" = bridge
+        // unavailable (injected mode) or request threw -> fall through
+        // to the curl fallback below. "HTTP_<code>: ..." = the server
+        // answered with an error — surface it, don't retry via curl.
+        {
+            std::string out = HttpGet(url + "/models", apiKey);
+            if (!out.empty() && out.rfind("HTTP_", 0) != 0)
+            {
+                std::vector<ModelInfo> tmp;
+                ParseOpenAiModelsJson(out, tmp, "");
+                for (auto &m : tmp)
+                    ids.push_back(m.id);
+                return ids;
+            }
+            if (!out.empty())
+            {
+                g_lastDiscoverError = "GET /models failed: " + out;
+                return ids;
+            }
+        }
+        // (2) Fallback: curl via popen (works when the phone has curl
+        // and the lib runs injected, without Activity).
+        std::string cmd = BuildCurlModelsCommand(url, apiKey);
         std::string out;
         int rc = RunCapture(cmd + " 2>/dev/null", out);
         if (rc != 0 || out.empty())
@@ -258,41 +445,21 @@ namespace AiAgent
                 "No HTTP client succeeded for GET /models (curl missing or server unreachable). "
                 "Run this on the device/PC instead:\n" +
                 cmd;
-            return list;
+            return ids;
         }
-        ParseOpenAiModelsJson(out, list,
-                              cfg.kind == ProviderKind::LocalServer ? "local" : "custom");
-        return list;
+        std::vector<ModelInfo> tmp;
+        ParseOpenAiModelsJson(out, tmp, "");
+        for (auto &m : tmp)
+            ids.push_back(m.id);
+        return ids;
     }
 
-    std::string LastDiscoverError() { return g_lastDiscoverError; }
-
-    std::string BuildCurlModelsCommand(const Config &cfg, const std::string &apiKey)
+    std::string BuildCurlModelsCommand(const std::string &baseUrl, const std::string &apiKey)
     {
-        std::string url = cfg.baseUrl;
-        while (!url.empty() && url.back() == '/')
-            url.pop_back();
+        std::string url = StripTrailingSlash(baseUrl);
         std::string cmd = "curl -s " + ShellQuote(url + "/models");
         if (!apiKey.empty())
             cmd += " -H " + ShellQuote("Authorization: Bearer " + apiKey);
-        return cmd;
-    }
-
-    std::string BuildCurlChatCommand(const Config &cfg, const std::string &prompt, const std::string &model,
-                                     const std::string &apiKey)
-    {
-        std::string url = cfg.baseUrl;
-        while (!url.empty() && url.back() == '/')
-            url.pop_back();
-        nlohmann::ordered_json body;
-        body["model"] = model;
-        body["messages"] = nlohmann::json::array({{{"role", "user"}, {"content", prompt}}});
-        body["stream"] = false;
-        std::string cmd = "curl -s -X POST " + ShellQuote(url + "/chat/completions") +
-                          " -H 'Content-Type: application/json'";
-        if (!apiKey.empty())
-            cmd += " -H " + ShellQuote("Authorization: Bearer " + apiKey);
-        cmd += " -d " + ShellQuote(body.dump());
         return cmd;
     }
 
@@ -311,57 +478,63 @@ namespace AiAgent
 
     std::string RunHeadless(const Config &cfg, const std::string &prompt, const std::string &model)
     {
-        return RunHeadless(cfg, prompt, model, std::string());
-    }
-
-    std::string RunHeadless(const Config &cfg, const std::string &prompt, const std::string &model,
-                            const std::string &apiKey)
-    {
-        if (cfg.kind == ProviderKind::Opencode)
-        {
-            std::string bin = cfg.opencodePath.empty() ? DefaultOpencodePath() : cfg.opencodePath;
-            if (!FileExecutable(bin))
-                return "ERROR: opencode binary not installed at " + bin +
-                       " — use Install/Download in the AI Agent tab first.";
-            std::string useModel = model.empty() ? cfg.model : model;
-            // Run in the working directory so AGENTS.md + opencode.json
-            // are picked up automatically. Flags per opencode docs:
-            // `opencode run --model <provider/model> "<prompt>"`.
-            // NOTE: --model/--dir flag set for 2.4.2 is NOT verified
-            // against a live 2.4.2 binary (see notes-c.txt); if the run
-            // fails, check `opencode run --help` on the phone.
-            std::string dataPath = Il2cpp::getDataPath();
-            std::string cmd = "cd " + ShellQuote(dataPath) + " && " + ShellQuote(bin) + " run";
-            if (!useModel.empty())
-                cmd += " --model " + ShellQuote(useModel);
-            cmd += " --dir " + ShellQuote(dataPath);
-            cmd += " " + ShellQuote(BuildPrompt(prompt)) + " 2>&1";
-            std::string out;
-            int rc = RunCapture(cmd, out);
-            if (rc != 0)
-                return "ERROR: opencode run exited with code " + std::to_string(rc) + ":\n" + out;
-            return out;
-        }
-
-        // CustomOpenAI / LocalServer: NO in-process HTTP client exists in
-        // this native lib, so do NOT fake a chat call. Return the exact
-        // curl command the user (or a future JNI bridge) can execute.
-        // If a local AI binary was picked from storage and it IS a server
-        // (llama.cpp/Ollama-style), point baseUrl at it and use this path.
-        if (cfg.baseUrl.empty())
-            return "ERROR: baseUrl is empty — set the server URL first (LocalServer: e.g. "
-                   "http://127.0.0.1:11434/v1 for Ollama, or the URL of your local binary's server).";
+        std::string bin = EffectiveOpencodePath(cfg);
+        if (!FileExecutable(bin))
+            return "ERROR: opencode binary not installed at " + bin +
+                   " — use Install/Download in the AI Agent tab first.";
         std::string useModel = model.empty() ? cfg.model : model;
         if (useModel.empty())
             return "ERROR: no model selected — run Discover Models first.";
-        return "NOT_RUN_IN_NATIVE_CODE — no HTTP client is linked into libTool.so.\n"
-               "Run this command (API key is inserted by the Java layer, never stored here):\n" +
-               BuildCurlChatCommand(cfg, BuildPrompt(prompt), useModel, apiKey);
+        // Model dari provider custom ("<provider>/<model>"): key provider
+        // itu diteruskan sebagai env LIBTOOL_AI_API_KEY (in-memory, tidak
+        // pernah ditulis ke file/log). BATASAN YANG DIKETAHUI: key sempat
+        // terlihat di process list selama opencode jalan — itu cara kerja
+        // mekanisme {env:...} opencode; tidak ada jalur yang lebih aman
+        // di perangkat ini.
+        std::string providerKey;
+        auto slash = useModel.find('/');
+        if (slash != std::string::npos)
+        {
+            const CustomProvider *prov = FindProvider(cfg, useModel.substr(0, slash));
+            if (prov)
+                providerKey = GetProviderApiKeyFromJava(prov->name);
+        }
+        // Run in the working directory so AGENTS.md + opencode.json
+        // are picked up automatically. Flags per the official
+        // OpenCode CLI docs (dev.opencode.ai/v1/docs/cli/, `opencode
+        // run`): --model, --dir, --variant (provider-specific
+        // reasoning effort), --thinking (show thinking blocks).
+        // --variant verified against the docs 30 Nov 2026 (gap-audit
+        // A2); NOT yet verified against the 2.4.2 binary on a phone
+        // (`opencode run --help`) — variants are provider-specific,
+        // an unknown variant fails visibly in the run output.
+        // --dir is documented there too; same live-binary caveat.
+        std::string dataPath = Il2cpp::getDataPath();
+        std::string cmd = "cd " + ShellQuote(dataPath) + " && ";
+        if (!providerKey.empty())
+            cmd += "LIBTOOL_AI_API_KEY=" + ShellQuote(providerKey) + " ";
+        cmd += ShellQuote(bin) + " run";
+        cmd += " --model " + ShellQuote(useModel);
+        // Thinking -> --variant (Off = omit the flag entirely).
+        if (cfg.thinking == "Low")
+            cmd += " --variant low";
+        else if (cfg.thinking == "Medium")
+            cmd += " --variant medium";
+        else if (cfg.thinking == "High")
+            cmd += " --variant high";
+        cmd += " --dir " + ShellQuote(dataPath);
+        cmd += " " + ShellQuote(BuildPrompt(prompt)) + " 2>&1";
+        // NOTE: cmd contains the provider key when one was used — never log it.
+        std::string out;
+        int rc = RunCapture(cmd, out);
+        if (rc != 0)
+            return "ERROR: opencode run exited with code " + std::to_string(rc) + ":\n" + out;
+        return out;
     }
 
     bool IsOpencodeInstalled(const Config &cfg)
     {
-        std::string bin = cfg.opencodePath.empty() ? DefaultOpencodePath() : cfg.opencodePath;
+        std::string bin = EffectiveOpencodePath(cfg);
         return FileExecutable(bin);
     }
 
@@ -371,28 +544,31 @@ namespace AiAgent
         j["$schema"] = "https://opencode.ai/config.json";
         if (!cfg.model.empty())
             j["model"] = cfg.model;
-        if (cfg.kind != ProviderKind::Opencode)
+        // 2.x plural form. apiKey is referenced as an env var, NOT
+        // written literally — opencode reads LIBTOOL_AI_API_KEY from
+        // the environment RunHeadless sets for the run.
+        nlohmann::ordered_json providers = nlohmann::ordered_json::object();
+        for (auto &p : cfg.providers)
         {
-            // 2.x plural form. package = the openai-compatible provider.
-            // apiKey is referenced as an env var, NOT written literally.
-            std::string provName = cfg.kind == ProviderKind::LocalServer ? "local" : "custom";
+            if (p.name.empty())
+                continue;
             nlohmann::ordered_json prov;
-            prov["package"] = "@opencode/ai/providers/openai-compatible";
-            prov["options"]["baseURL"] = cfg.baseUrl;
+            prov["npm"] = p.type == ProviderType::Anthropic ? "@ai-sdk/anthropic"
+                                                             : "@ai-sdk/openai-compatible";
+            prov["name"] = p.name;
+            prov["options"]["baseURL"] = ProviderBaseUrl(p);
             prov["options"]["apiKey"] = "{env:LIBTOOL_AI_API_KEY}";
-            if (!cfg.model.empty())
-            {
-                std::string modelId = cfg.model;
-                auto slash = modelId.find('/');
-                if (slash != std::string::npos)
-                    modelId = modelId.substr(slash + 1);
-                prov["models"][modelId] = nlohmann::ordered_json::object();
-            }
-            j["providers"][provName] = prov;
+            nlohmann::ordered_json models = nlohmann::ordered_json::object();
+            for (auto &m : p.models)
+                if (!m.empty())
+                    models[m] = nlohmann::ordered_json::object();
+            prov["models"] = models;
+            providers[p.name] = prov;
         }
+        j["providers"] = providers;
         Util::FileWriter w("opencode.json");
         if (!w.exists())
-            return false;
+            return false; // file lama dibiarkan apa adanya bila gagal dibuka
         w.write(j.dump(2).c_str());
         return true;
     }
@@ -448,6 +624,30 @@ Project instructions for any AI coding agent working in this folder
 
     std::string LoadAgentsMd()
     {
+        // SAF-picked file first (real app-private path — a content://
+        // URI is NOT a filesystem path, so AgentsMdPicker copies the
+        // document into getFilesDir() and hands native that real path).
+        // In-memory pick first, then the persisted path from config.
+        // std::ifstream on the absolute path: Util::FileReader resolves
+        // names against getDataPath(), which is wrong for this path.
+        std::string picked = g_pickedAgentsMdPath;
+        if (picked.empty())
+            picked = LoadConfig().agentsMdPath;
+        if (!picked.empty())
+        {
+            std::ifstream in(picked, std::ios::in | std::ios::binary);
+            if (in)
+            {
+                std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+                if (!content.empty())
+                    return content;
+                LOGE("AiAgent: picked AGENTS.md is empty (%s), falling back", picked.c_str());
+            }
+            else
+            {
+                LOGE("AiAgent: picked AGENTS.md unreadable (%s), falling back", picked.c_str());
+            }
+        }
         Util::FileReader r("AGENTS.md");
         if (!r.exists())
             return DefaultAgentsMd();
