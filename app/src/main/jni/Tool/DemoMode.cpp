@@ -8,9 +8,17 @@
 #include "Tool/DemoMode.h"
 #include "Tool/AiAgent.h" // hanya DefaultAgentsMd() (string literal murni)
 #include "imgui/imgui.h"
+// Header Lua TIDAK punya guard extern "C" (konvensi Lua: C++ harus
+// memakai lua.hpp atau membungkus sendiri). Tanpa bungkusan ini,
+// pemanggilan luaL_newstate dkk. ter-mangle C++ dan linker gagal
+// (undefined symbol) — persis yang terjadi di CI run #4.
+// LuaRunner.cpp memakai pola yang sama.
+extern "C"
+{
 #include "../lua/src/lua.h"
 #include "../lua/src/lauxlib.h"
 #include "../lua/src/lualib.h"
+}
 #include <cmath>
 #include <cstring>
 #include <vector>
