@@ -1,0 +1,109 @@
+# notes-d.txt — Agent D (ESP generik + Chams) untuk Libtool 1.0-dev
+# Lokasi kerja: ~/workspace/libtool-1.0-dev/Libtool
+# Referensi dibaca langsung: ~/workspace/esp-project/ESP PROJECT /app/src/main/jni/main.cpp (1005 baris)
+#   + Chams.h (208 baris). LGLTeam/Android-Mod-Menu: README terverifikasi via
+#   search (floating mod menu, KittyMemory + Dobby + xDL + AY obfuscator, aset
+#   base64 di cpp, Android 4.4-16, ARMv7+ARM64, GPL-3.0, commit bdc5184);
+#   path main.cpp app/src/main/jni/Main.cpp terverifikasi via excerpt
+#   gitdiagram (bukan dari membaca file raw) — catat sebagai terverifikasi
+#   sekunder, bukan primer.
+
+## File yang dibuat (JANGAN ada file lama yang diubah agent ini)
+- app/src/main/jni/Tool/Esp.h         (4054 B)
+- app/src/main/jni/Tool/Esp.cpp       (23948 B)
+- app/src/main/jni/Tool/Chams.h       (2422 B)
+- app/src/main/jni/Tool/Chams.cpp     (10067 B)
+- app/src/main/jni/Tool/esp_template.txt (16890 B) — template TEKS, bukan .cpp
+
+## Verifikasi yang SUDAH dilakukan di VM (tanpa NDK/device)
+- g++ 13.3 -std=c++20 -fsyntax-only -fpermissive dengan stub minimal
+  (jni.h, android/log.h, GLES3/gl3.h di /tmp/lt-stub) + header proyek asli
+  (imgui, il2cpp-class, nlohmann json, Dobby): Esp.cpp dan Chams.cpp
+  LULUS tanpa error/warning.
+- esp_template.txt: 8 placeholder unik, {{ }} seimbang (21/21),
+  kurung kurawal (68/68) dan kurung biasa (214/214) seimbang.
+- DobbyHook return: -1 gagal / 0 sukses — dikonfirmasi dari
+  Dobby/source/InterceptRouting/Routing/FunctionInlineHook/FunctionInlineHook.cc.
+  Cek `!= 0` di Chams::Install() sudah benar.
+- Fakta referensi yang dicek via grep (bukan asumsi):
+  * Chams.h TIDAK pernah di-include main.cpp referensi; RenderHook() tidak
+    pernah dipanggil; `handle` (dlsym) tidak pernah di-assign -> DEAD CODE.
+  * Perbandingan shader referensi: `shader.c_str() == thisShader`
+    (membandingkan POINTER, bukan isi string) -> bug, diperbaiki di port.
+  * Jarak referensi: screen-space * 0.1 -> salah konsep, diperbaiki ke
+    jarak dunia kamera->entity.
+  * Skeleton referensi = BuildFromBox (estimasi kotak) -> dipertahankan
+    dengan nama jujur DrawEstimatedSkeleton + comment.
+
+## (1) Integrasi Main.cpp — tab "ESP" + gambar tiap frame
+# a) Tambah include di atas Main.cpp:
+    #include "Tool/Esp.h"
+# b) Tab baru, letakkan SETELAH tab "Dumper" (sekitar baris BeginTabItem("Dumper")):
+        if (ImGui::BeginTabItem("ESP"))
+        {
+            Esp::DrawSettings();
+            ImGui::EndTabItem();
+        }
+# c) Gambar overlay TIAP FRAME — di draw_thread(), SETELAH ImGui::EndTabBar()
+#    dan SEBELUM ImGui::End() penutup window utama (masih di dalam frame yang
+#    sama, sesudah ImGui::NewFrame() yang dipanggil internalDrawMenu).
+#    Alasan posisi: Esp::Draw memakai ImGui::GetBackgroundDrawList() yang
+#    hanya valid di dalam frame aktif; Collect() memakai ImGui::GetTime().
+        {
+            static std::vector<Esp::Entity> espEntities;
+            espEntities = Esp::Collect();
+            Esp::Draw(espEntities);
+        }
+#    Catatan: Esp::Collect() mengembalikan vector kosong bila ESP mati,
+#    kamera belum ada, atau target kosong — aman dipanggil tiap frame.
+#    Daftar target di-cache dan di-refresh tiap ~0.5 detik (GC::FindObjects
+#    tiap frame terlalu mahal).
+
+## (2) Integrasi CMakeLists.txt — tambah 2 baris ke LOCAL_SRC_FILES
+#    (di app/src/main/jni/CMakeLists.txt, deretan Tool/*.cpp):
+        Tool/Esp.cpp
+        Tool/Chams.cpp
+#    esp_template.txt TIDAK masuk CMake (file teks). Cara pemakaian oleh
+#    ModMenuGenerator (Agent B): baca file ini saat generate, ganti
+#    placeholder, tempel ke main.cpp hasil generate. Opsi distribusi:
+#    copy ke app/src/main/assets/esp_template.txt lalu baca via AAssetManager,
+#    atau embed sebagai string literal (xxd -i). Keputusan di parent.
+
+## (3) Integrasi ModMenuGenerator (Agent B) — pemetaan placeholder
+#    Esp::GetConfig() -> placeholder esp_template.txt:
+#      targetClass     -> {{TARGET_CLASS}} (lengkap), dipecah di titik
+#                         terakhir menjadi {{TARGET_NAMESPACE}} +
+#                         {{TARGET_CLASSNAME}}
+#      updateMethod    -> {{UPDATE_METHOD}}
+#      healthGetter    -> {{HP_GETTER}}
+#      maxHealthGetter -> {{MAX_HP_GETTER}}
+#      headOffset      -> {{HEAD_OFFSET}}  (feetOffset tetap 0.05 di template)
+#    Saran fungsi baru di ModMenuGenerator: std::string BuildEspSection(const Esp::Config&)
+#    yang membaca esp_template.txt + replace; GenerateMainCpp memanggilnya bila
+#    user mencentang "Include ESP" dan memanggil Esp_SetupHooks() dari
+#    hack_thread + Esp_Render() dari draw menu.
+
+## Perilaku default (aman)
+- ESP default AKTIF (enabled=true) tapi targetClass kosong = semua GameObject,
+  maxDistance 150 m, headOffset 1.8 m. Bila game belum ada kamera / tidak ada
+  GameObject, Collect() mengembalikan kosong — tidak crash, tidak menggambar.
+- Chams default mode 0 (off) dan TIDAK ter-install otomatis; Install() hanya
+  dari tombol di panel ESP. Shader default "unity_SHC" (bisa diubah user).
+- Config tersimpan di esp_config.json (getDataPath()); file rusak -> default,
+  tidak crash, file lama tidak dihapus.
+
+## Yang TIDAK bisa diverifikasi (jujur — butuh HP + game Unity nyata)
+- Tidak ada NDK di VM ini -> TIDAK ada build Gradle/APK; syntax check host
+  di atas bukan pengganti build NDK (khususnya linking GLESv3/Dobby di ARM).
+- ESP belum diuji terhadap game nyata: WorldToScreenPoint overload yang
+  dipilih (1 param), get_current vs get_main, dan nama method HP per game
+  bisa berbeda — panel ESP memang dibuat agar user bisa mengubahnya live.
+- Skeleton adalah ESTIMASI dari kotak, bukan tulang asli. Tulang asli butuh
+  Animator.GetBoneTransform(HumanBodyBones.*) per entity — pekerjaan lanjutan.
+- Chams belum diuji terhadap game OpenGL nyata: filter count>=2000 dan nama
+  shader "unity_SHC" mungkin tidak cocok untuk semua game; mode 1-7 mengikuti
+  referensi apa adanya. Restore state GL sudah diimplementasikan tapi belum
+  terbukti di device.
+- Template LGL (esp_template.txt) memakai LoadClass/GetMethodOffsetByName
+  dari Includes/ByNameModding.h (helper template LGL) — file itu TIDAK ada
+  di Libtool; proyek tujuan wajib menyediakannya atau mengganti resolvernya.

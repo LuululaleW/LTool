@@ -1,0 +1,366 @@
+# notes-b.txt — Agent B: Mod Menu Generator + Patch Auto-Detect + Opcode Viewer
+# Libtool 1.0-dev, 29 Nov 2026 ~23:45 WIB
+# Bahasa: Indonesia. File ini untuk parent agent (integrasi).
+
+================================================================
+1. FILE YANG DIBUAT / DIUBAH
+================================================================
+BARU (di Libtool/app/src/main/jni/Tool/):
+- Tool/PatchPresets.h + Tool/PatchPresets.cpp
+  namespace PatchPresets. Detect(MethodInfo*) -> vector<PresetMatch>
+  (skor 0-100 + reason), FindById(id). Preset: purchase-by-id
+  (nama persis PurchaseById = 100), unlock-all, unlock-check
+  (IsLocked/IsPremium/HasPremium), currency-add/get (999999),
+  god-health, god-nodamage (TakeDamage -> Nop), ads-hide (ShowAd
+  -> Nop), ads-block (IsAdLoaded -> ReturnFalse), speed-2x
+  (get_timeScale -> ReturnFloat 2.0), plus tebakan generik skor
+  rendah (bool-true 40, int-max 30, string-empty 30, ret-only 25).
+  ReturnStringEmpty = movPtr(nullptr): bisa crash bila pemanggil
+  tidak cek null — ada catatan di PatchPresets.cpp.
+- Tool/Disassembler.h + Tool/Disassembler.cpp
+  namespace Disassembler. Disassemble(addr, len=64, maxInsn=24),
+  Format(), Available(). Capstone dari frida-gum.h, HANYA di bawah
+  #ifdef USE_FRIDA (include "frida-gum.h" — lewat include path
+  Frida/${ABI} di CMake, jadi benar untuk arm64-v8a maupun
+  armeabi-v7a). Tanpa USE_FRIDA: Available()=false, Disassemble
+  mengembalikan entri ".word" per 4 byte (hex dump), Format tetap
+  menampilkan alamat+byte.
+- Tool/ModMenuGenerator.h + Tool/ModMenuGenerator.cpp
+  namespace ModMenuGenerator. AddFeature(method, patchKind,
+  patchValue) — patchKind boleh id preset ("purchase-by-id") atau
+  nama kind ("return_true", ...); kind disesuaikan dengan return
+  type sebenarnya (ReturnInt pada getter float -> ReturnFloat).
+  RemoveFeature / Clear / Features / GenerateMainCpp(projectName)
+  / GeneratePatchJson / SaveGenerated(projectName, outPath).
+  SaveGenerated menulis ModMenu_<project>_main.cpp +
+  ModMenu_<project>_patches.json ke Il2cpp::getDataPath().
+  Offset via dladdr(methodPointer) terhadap base libil2cpp.so;
+  bila dladdr gagal, offsetHex = alamat absolut (fallback).
+  Patch bytes dari Patcher::assemble() TANPA apply ke game;
+  original bytes dibaca dari memori method.
+
+DIUBAH (hanya file ini yang disentuh Agent B):
+- Tool/Patcher.h + Tool/Patcher.cpp
+  * Tambah std::vector<uint8_t> assemble() — rakit byte asmjit
+    TANPA memcpy ke target. patch() kini memanggil assemble()
+    lalu memcpy seperti sebelumnya (perilaku patch/hook lama
+    tidak berubah).
+  * PERBAIKAN movInt64/movUInt64 (dulu FIXME, ditangani seperti
+    32-bit): arm64 = movz x0 + movk x0 3x (lsl 16/32/48), 4 chunk
+    16-bit, x0 penuh. arm32 = pasangan r0 (low 32) + r1 (high 32)
+    sesuai AAPCS — benar untuk RETURN value 64-bit (dan argumen
+    64-bit); arm32 tidak punya register 64-bit, didokumentasikan
+    di comment header. Satu objek Patcher hanya untuk sekali
+    rakit (jangan panggil assemble() dua kali).
+
+TIDAK DIUBAH (sesuai brief): ClassesTab.cpp, Main.cpp,
+CMakeLists.txt, Tool.cpp. Integrasi di bawah ini berupa snippet
+untuk parent agent.
+
+================================================================
+2. SNIPPET INTEGRASI (persis, untuk parent agent)
+================================================================
+--- (0) Include tambahan ---
+Di ClassesTab.cpp, tambah di atas:
+    #include "Tool/PatchPresets.h"
+    #include "Tool/Disassembler.h"
+    #include "Tool/ModMenuGenerator.h"
+    // "Tool/Patcher.h" kemungkinan sudah ter-include (PatcherView
+    // sudah memakai Patcher); cek dan tambah bila belum.
+Di Main.cpp, tambah di atas:
+    #include "Tool/ModMenuGenerator.h"
+
+--- (1) ClassesTab.cpp, MethodViewer(): TabItem ke-4 "Opcode" ---
+Letakkan setelah blok BeginTabItem("Tracer") { ... } dan sebelum
+ImGui::EndTabBar(); :
+    if (ImGui::BeginTabItem("Opcode"))
+    {
+        if (method->methodPointer)
+        {
+            auto insns = Disassembler::Disassemble(method->methodPointer);
+            std::string text = Disassembler::Format(insns);
+            ImGui::Text("Capstone: %s",
+                        Disassembler::Available()
+                            ? "OK (via Frida)"
+                            : "not available - hex dump only");
+            ImGui::TextUnformatted(text.c_str());
+            if (ImGui::Button("Copy"))
+                ImGui::SetClipboardText(text.c_str());
+        }
+        else
+        {
+            ImGui::Text("No method pointer");
+        }
+        ImGui::EndTabItem();
+    }
+Catatan: Disassemble dipanggil tiap frame saat tab dibuka (murah:
+maks 24 instruksi). Bila terasa berat, cache per method.
+
+--- (2) ClassesTab.cpp, PatcherView(): panel "Auto-Detect" ---
+Letakkan SETELAH baris "auto &o = oMap[method];"
+(dan setelah "auto type = method->getReturnType();"), SEBELUM
+blok if/else tombol "Patch return value"/"NOP". Variabel `type`
+dan `o` dipakai snippet ini.
+    // --- Agent B: Auto-Detect panel ---
+    {
+        auto matches = PatchPresets::Detect(method);
+        if (!matches.empty())
+        {
+            ImGui::Separator();
+            ImGui::Text("Auto-Detect:");
+            for (auto &m : matches)
+            {
+                ImGui::PushID(m.preset->id);
+                char label[128]{0};
+                snprintf(label, sizeof(label), "%s (%d)",
+                         m.preset->title, m.score);
+                if (ImGui::Button(label))
+                {
+                    if (o.bytes.empty())
+                    {
+                        Patcher p{method};
+                        switch (m.preset->kind)
+                        {
+                        case PatchPresets::PatchKind::ReturnTrue:
+                            p.movBool(true);
+                            break;
+                        case PatchPresets::PatchKind::ReturnFalse:
+                            p.movBool(false);
+                            break;
+                        case PatchPresets::PatchKind::ReturnInt:
+                            if (strcmp(type->getName(), "System.Int64") == 0 ||
+                                strcmp(type->getName(), "System.UInt64") == 0)
+                                p.movInt64(m.preset->intValue);
+                            else
+                                p.movInt32((int32_t)m.preset->intValue);
+                            break;
+                        case PatchPresets::PatchKind::ReturnFloat:
+                            p.movFloat((float)m.preset->floatValue);
+                            break;
+                        case PatchPresets::PatchKind::ReturnStringEmpty:
+                            p.movPtr(nullptr);
+                            break;
+                        case PatchPresets::PatchKind::Nop:
+                        case PatchPresets::PatchKind::RetOnly:
+                            break;
+                        }
+                        p.ret();
+                        o.bytes = p.patch();
+                        o.text = m.preset->title;
+                    }
+                }
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", m.reason.c_str());
+                ImGui::SameLine();
+                if (ImGui::Button("Add to Mod Menu"))
+                    ModMenuGenerator::AddFeature(method, m.preset->id, "");
+                ImGui::PopID();
+            }
+            ImGui::Separator();
+        }
+    }
+Catatan: tombol Apply tidak berbuat apa-apa bila method sudah
+di-patch (o.bytes tidak kosong) — Restore dulu lewat tombol
+manual yang sudah ada. Preset ReturnFloat pada method ber-return
+int (dan sebaliknya) tidak disaring di sini; ModMenuGenerator::
+AddFeature sudah menyesuaikan kind dengan return type, tapi
+tombol Apply di atas belum — bila mau aman, tiru logika adaptasi
+itu (cek IsFloatRet) sebelum switch.
+
+--- (3) Main.cpp: tab baru "Generator" ---
+Letakkan di dalam BeginTabBar("mainTabber"), mis. setelah tab
+"Dumper" dan sebelum tab "Settings":
+    if (ImGui::BeginTabItem("Generator"))
+    {
+        static char projectName[64] = "MyModMenu";
+        static std::string outPath;
+        ImGui::InputText("Project name", projectName, sizeof(projectName));
+        ImGui::Text("Features: %zu", ModMenuGenerator::Features().size());
+        for (auto &f : ModMenuGenerator::Features())
+        {
+            ImGui::BulletText("%s @ %s (%s)", f.displayName.c_str(),
+                              f.offsetHex.c_str(), f.patchKind.c_str());
+        }
+        if (ImGui::Button("Generate main.cpp + patches.json"))
+        {
+            if (ModMenuGenerator::SaveGenerated(projectName, outPath))
+                LOGD("ModMenuGenerator: wrote %s", outPath.c_str());
+        }
+        if (!outPath.empty())
+            ImGui::TextWrapped("Saved: %s", outPath.c_str());
+        if (ImGui::Button("Clear features"))
+            ModMenuGenerator::Clear();
+        ImGui::EndTabItem();
+    }
+Catatan: fitur dikumpulkan dari PatcherView ("Add to Mod Menu").
+SaveGenerated mengembalikan false bila belum ada fitur.
+
+--- (4) CMakeLists.txt (app/src/main/jni/CMakeLists.txt) ---
+Di set(LOCAL_SRC_FILES ...), setelah baris "Tool/Patcher.cpp",
+tambah:
+        Tool/PatchPresets.cpp
+        Tool/Disassembler.cpp
+        Tool/ModMenuGenerator.cpp
+Tidak ada dependensi baru: Capstone datang dari libfrida-gum.a
+yang sudah di-link saat USE_FRIDA ON; dladdr dari <dlfcn.h>
+(libdl, sudah tersedia di Android NDK).
+
+================================================================
+3. GENERATOR main.cpp — PATOKAN LGLTeam Android-Mod-Menu
+================================================================
+Template: https://github.com/LGLTeam/Android-Mod-Menu
+(gaya output GenerateMainCpp, BUKAN tiruan struktur Libtool).
+
+YANG TERVERIFIKASI (dibaca langsung 29 Nov 2026):
+- Dari halaman GitHub repo (dibuka via browser.open, crawl
+  29 Nov 16:44 UTC): public, default branch main, commit saat ini
+  bdc5184b48c12cccb9cbe1c6853d3c6eebd6256d, 342 stars, 12 watcher,
+  245 fork, lisensi GNU General Public License v3.0 (GPL-3.0),
+  dibuat 2025-05-14. README: "Floating mod menu for il2cpp and
+  other native android games. KittyMemory, Dobby, xDL and basic
+  string obfuscator (AY obfuscator) included. Assets are stored as
+  base64 in cpp and does not need to be stored under assets
+  folder. Support Android 4.4.x up to Android 16. ARMv7 and ARM64
+  are supported." Known bug: spinner tidak tampil di sebagian
+  device Android 11; layout lama (Kitkat/Gingerbread) bila dibuka
+  tanpa permission. Credits: Octowolve/Escanor, VanHoevenTR,
+  MrIkso, MJx0/KittyMemory, hexhacking/xDL, jmpews/Dobby.
+  Disclaimer: educational use only; dilarang untuk PUBG/CODM/
+  game Tencent.
+- Dari GitDiagram (sumber sekunder, digambar dari file tree +
+  README + source repo, 1 Okt 2026): struktur file
+    app/src/main/java/com/android/support/MainActivity.java
+    app/src/main/java/com/android/support/Main.java
+    app/src/main/java/com/android/support/Menu.java
+    app/src/main/java/com/android/support/Preferences.java
+    app/src/main/java/com/android/support/CrashHandler.java
+    app/src/main/jni/Menu/Jni.cpp
+    app/src/main/jni/Menu/Menu.cpp
+    app/src/main/jni/Menu/Setup.cpp
+    app/src/main/jni/Main.cpp            <- hack runtime
+    app/src/main/jni/KittyMemory/KittyMemory.cpp, KittyScanner.cpp,
+      MemoryPatch.cpp, KittyAsm.cpp, Deps/Keystone/...
+    app/src/main/jni/xDL/xdl.c
+    app/src/main/jni/Dobby/dobby.h
+    app/src/main/jni/Includes/Macros.h  <- patch helpers
+  dan alur: floating Java menu -> JNI -> hack_thread (background
+  thread setelah lib game termuat) -> patch KittyMemory / hook
+  Dobby / lookup lib via xDL.
+- Dugaan path lama "app/src/main/cpp/main.cpp" adalah 404 /
+  TIDAK BENAR: path yang benar adalah app/src/main/jni/Main.cpp
+  (terverifikasi lewat GitDiagram file-tree; BUKAN lewat tree
+  view GitHub langsung).
+- Dari README fork/dokumentasi turunan (springmusk026 fork dan
+  GitHubHelp kuteteen, pola template klasik yang sama): Main.cpp
+  berisi hack_thread + JNI_OnLoad; Menu.h mendefinisikan Title,
+  Heading, Icon (base64), IconSize, Toast; FeatureList memakai
+  gramatika "Toggle_<nama>", "SeekBar_<nama>_<min>_<max>",
+  "Spinner_<nama>_<item1_item2_...>"; changeToggle(featNum,
+  enabled) / changeSeekBar(featNum, value), fitur dihitung dari 0.
+
+YANG ASUMSI (tidak dibaca langsung isi file mentahnya):
+- Isi persis Main.cpp template di commit bdc5184 (badan
+  hack_thread, helper isLibraryLoaded, isi Macros.h seperti
+  PATCH_LIB / HOOK_LIB, dan deklarasi Menu.h seperti
+  `extern std::string Title;`, `void changeToggle(int, bool);`)
+  TIDAK dibaca langsung — GitHub raw file tidak dibuka.
+  GenerateMainCpp meniru POLA yang didokumentasikan README +
+  GitDiagram + fork, bukan salinan baris-per-baris.
+- Karena itu, file hasil generate mungkin perlu penyesuaian
+  kecil agar cocok dengan Menu.h/Jni.cpp template persisnya
+  (mis. nama variabel global Title/Heading/Icon/IconSize/Toast
+  dan signature changeToggle/changeSeekBar). Header comment file
+  hasil generate mencantumkan daftar file template yang wajib
+  dipertahankan dan langkah pemakaiannya.
+- Offset dihitung terhadap base libil2cpp.so via dladdr() di
+  Libtool; file hasil generate memakai
+  MemoryPatch::createWithHex("libil2cpp.so", offset, hex) yang
+  menyelesaikan base sendiri (ASLR-safe) — pola ini terverifikasi
+  dari pemakaian KittyMemory di Libtool sendiri
+  (Includes/Utils.cpp), bukan dari isi Macros.h template.
+
+ISI GenerateMainCpp (ringkas):
+- Header lisensi GPL-3.0 (SPDX-License-Identifier: GPL-3.0-only)
+  + info generate (tanggal, package game, target libil2cpp.so)
+  + daftar fitur + cara pakai template.
+- Include template: Menu/Menu.h, Includes/Macros.h,
+  Includes/obfuscate.h (AY obfuscator), KittyMemory/
+  MemoryPatch.h + KittyMemory.h, Dobby/include/dobby.h.
+  Fallback "#define OBFUSCATE(str) (str)" bila obfuscate.h
+  tidak ada.
+- Global Menu template: Title (= nama proyek), Heading,
+  Icon = "" (base64 kosong, ganti sendiri), IconSize = 100,
+  Toast = "".
+- FeatureList: satu "Toggle_<Class>_<Method>" per fitur
+  (indeks dari 0, sesuai gramatika template).
+- kFeatures[]: displayName/class/method/offset/patchHex/
+  origHex; InitPatches() membuat MemoryPatch via
+  createWithHex(OBFUSCATE("libil2cpp.so"), offset, patchHex);
+  ApplyFeature(i, on) = Modify()/Restore().
+- changeToggle(featNum, enabled) — dipanggil JNI dari Java;
+  changeSeekBar() kosong (supaya link dengan Jni.cpp tetap
+  berhasil; generator ini hanya memakai Toggle).
+- hack_thread: tunggu libil2cpp.so termuat via dlopen(
+  RTLD_NOLOAD) maks 60 detik (template memakai xDL untuk ini),
+  sleep 2 detik, InitPatches(). Patch TIDAK langsung di-apply —
+  user mengaktifkan lewat floating menu.
+- __attribute__((constructor)) lib_main() -> pthread_create
+  hack_thread. JNI_OnLoad mengembalikan JNI_VERSION_1_6
+  (registrasi JNI milik Menu/Jni.cpp template).
+- File hasil generate BUKAN proyek lengkap: wajib diletakkan
+  ke salinan template LGLTeam (butuh Menu/, Includes/,
+  KittyMemory, Dobby, xDL, Java overlay, Android.mk/CMake
+  template). Offsets harus di-capture ulang tiap update game.
+
+LISENSI — PENTING:
+- Template patokan berlisensi GPL-3.0. File hasil generate
+  membawa header GPL-3.0 dan pernyataan bahwa ia turunan
+  template tersebut. Bila hasil generate (atau build yang
+  memuatnya) DIDISTRIBUSIKAN, ia harus tetap GPL-3.0: simpan
+  header ini, sertakan source yang bersesuaian (GPL-3.0
+  pasal 4-6), dan hormati copyright notice template aslinya
+  (lihat LICENSE + Credits di README template). Pemakaian
+  pribadi / tidak didistribusikan tidak memicu kewajiban itu,
+  tapi header tetap dipertahankan.
+
+================================================================
+4. YANG TIDAK BISA DIVERIFIKASI (VM ini)
+================================================================
+- TIDAK ADA NDK / Android SDK / Gradle di VM ini, dan tidak ada
+  device Android: tidak ada build penuh (Gradle/CMake), tidak
+  ada uji jalan di game, tidak ada uji apply/restore patch,
+  Disassembler, atau file hasil generate di device.
+- Tidak ada kompilasi sama sekali untuk file-file baru ini
+  (bahkan -fsyntax-only host tidak mungkin: header memakai
+  asmjit/ImGui/IL2CPP/JNI Android). Yang diverifikasi: isi file
+  dibaca ulang setelah ditulis; konsistensi API dicek terhadap
+  file yang dibaca (Patcher.h/.cpp, ClassesTab.h/.cpp,
+  il2cpp-class.h, Util.h/.cpp, Il2cpp.h, CMakeLists.txt,
+  MemoryPatch.h, frida-gum.h).
+- Hal yang PALING berisiko dan wajib dicek saat build pertama:
+  a) Disassembler.cpp: #include "frida-gum.h" mengandalkan
+     include path Frida/${ABI} dari CMake saat USE_FRIDA.
+     Frida.cpp memakai path eksplisit "Frida/arm64-v8a/
+     frida-gum.h" — bila include path ABI ternyata tidak
+     diteruskan ke semua target, ganti include ini dengan
+     path eksplisit per ABI yang sama seperti Frida.cpp.
+     Juga: cs_open/cs_disasm/cs_free/cs_close dipakai lewat
+     nama cs_* biasa — benar karena frida-gum.h me-#define
+     mereka ke _frida_cs_* (dicek baris 24-39 header).
+  b) Patcher::assemble(): mengulang pola code.sections() dari
+     patch() lama; movz/movk 4-chunk arm64 mengikuti pola
+     mov/movk yang sudah dipakai movInt32 (termasuk pemakaian
+     a64::lsl(16/32/48) sebagai argumen ke-3 movk).
+  c) ModMenuGenerator: Il2cpp::getPackageName() /
+     getDataPath() memanggil method Unity (butuh IL2CPP jalan);
+     SaveGenerated dari tab Generator hanya aman dipanggil saat
+     game sudah termuat (sama seperti fitur Libtool lain).
+  d) Kesesuaian nama/signature dengan Menu.h + Jni.cpp template
+     LGLTeam persisnya (lihat bagian 3, "ASUMSI").
+- Disassembler membaca memori proses sendiri tanpa guard
+  (method IL2CPP diasumsikan readable); jangan panggil dengan
+  alamat liar.
+- PatchPresets::Detect memanggil getParamsInfo() tiap
+  PatcherView dibuka; di Libtool ini sudah di-cache lewat
+  getCachedParams() di tempat lain — bila terasa berat, cache
+  hasil Detect per method seperti params.
