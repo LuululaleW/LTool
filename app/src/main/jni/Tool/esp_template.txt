@@ -1,0 +1,340 @@
+// ============================================================================
+// esp_template.txt — Libtool 1.0-dev (Agent D)
+//
+// Potongan ESP generik bergaya LGLTeam/Android-Mod-Menu untuk ditempel ke
+// main.cpp hasil ModMenuGenerator (atau dipakai langsung di proyek LGL).
+// File ini BERISI KODE C++ mentah (bukan dibungkus comment) — generator
+// membaca file ini, mengganti placeholder, lalu menempel isinya.
+//
+// LISENSI / ATRIBUT:
+//   Pola diambil dari LGLTeam/Android-Mod-Menu (GPL-3.0) dan dari referensi
+//   "ESP PROJECT" (main.cpp, ESP zombie). File ini ikut GPL-3.0 bila
+//   disebarluaskan bersama turunan LGL; cantumkan atribusi LGLTeam.
+//
+// PLACEHOLDER — diisi ModMenuGenerator (atau edit manual):
+//   {{TARGET_CLASS}}     mis. DProject.ZombieBase  (namespace.Class lengkap)
+//   {{TARGET_NAMESPACE}} mis. DProject             (dipecah generator dari
+//                        TARGET_CLASS: bagian sebelum titik terakhir)
+//   {{TARGET_CLASSNAME}} mis. ZombieBase           (bagian sesudah titik terakhir)
+//   {{UPDATE_METHOD}}    mis. Update
+//   {{HP_GETTER}}        mis. get_curTotalHP       (kosong = tanpa health bar)
+//   {{MAX_HP_GETTER}}    mis. get_totalHP
+//   {{HEAD_OFFSET}}      mis. 1.8                  (meter di atas root)
+//   {{GAME_PACKAGE}}     mis. com.example.game     (untuk log saja)
+//
+// YANG HARUS DISEDIAKAN PROYEK TUJUAN (tidak ada di file ini):
+//   - Includes/ByNameModding.h  -> LoadClass(ns, name)->GetMethodOffsetByName
+//     (helper LGL; mengembalikan ALAMAT ABSOLUT method = base libil2cpp.so
+//     + offset, seperti dipakai referensi ESP PROJECT).
+//   - Includes/obfuscate.h     -> OBFUSCATE("...")
+//   - KittyMemory + Dobby, ImGui + backend OpenGL3/Android (setup menu
+//     mengikuti Main.cpp LGL: hack_thread + draw di swapbuffers/overlay).
+//   - Vector3 { float x, y, z; } (Unity/Vector3.h di referensi).
+//
+// PERBEDAAN vs referensi ESP PROJECT (disengaja):
+//   - Jarak = jarak DUNIA kamera->entity. Referensi memakai screen-space
+//     (* 0.1) — itu salah konsep dan SUDAH diperbaiki di sini.
+//   - Skeleton = ESTIMASI dari kotak (BuildFromBox). Tulang asli butuh
+//     Animator.GetBoneTransform(HumanBodyBones.*) — pekerjaan lanjutan.
+//   - Head/feet offset, target class, dan HP getter = placeholder,
+//     bukan hardcode zombie.
+// ============================================================================
+
+#include <jni.h>
+#include <pthread.h>
+#include <unistd.h>
+#include <vector>
+#include <mutex>
+#include <cmath>
+#include <algorithm>
+#include <string>
+#include "imgui/imgui.h"
+#include <GLES3/gl3.h>
+#include "Includes/obfuscate.h"
+#include "Includes/ByNameModding.h"
+#include "Includes/Dobby/dobby.h"
+#include "KittyMemory/MemoryPatch.h"
+#include "Unity/Vector3.h"
+
+// ---------------------------------------------------------------------------
+// Config — dihubungkan ke menu (Toggle_/SeekBar_ di getFeatureList LGL,
+// atau ImGui::Checkbox/SliderFloat bila menu memakai ImGui langsung).
+// ---------------------------------------------------------------------------
+namespace EspConfig {
+    inline bool enabled      = true;
+    inline bool box          = true;
+    inline bool skeleton     = true;  // ESTIMASI dari kotak, bukan tulang asli
+    inline bool healthBar    = true;
+    inline bool snapLines    = true;
+    inline bool showName     = true;
+    inline bool showDistance = true;
+    inline bool showFov      = false;
+    inline float maxDistance = 150.0f; // meter (jarak dunia)
+    inline float fovRadius   = 210.0f; // piksel
+    inline float headOffset  = {{HEAD_OFFSET}}f;
+    inline float feetOffset  = 0.05f;
+    inline float boxHeightRatio = 0.78f;
+    inline float boxWidthRatio  = 0.72f;
+    inline ImVec4 lineColor  = ImVec4(0.0f, 1.0f, 0.3f, 1.0f);
+    inline ImVec4 boxColor   = ImVec4(0.0f, 1.0f, 0.3f, 1.0f);
+    inline ImVec4 skelColor  = ImVec4(0.0f, 0.86f, 1.0f, 1.0f);
+}
+
+// ---------------------------------------------------------------------------
+// Data per entity — diisi hook Update, digambar di thread render.
+// ---------------------------------------------------------------------------
+struct EspData {
+    Vector3 screenHead{};
+    Vector3 screenFeet{};
+    std::string name;
+    float distance = 0.0f; // meter, jarak dunia
+    long currentHP = 0;
+    long maxHP = 0;
+    bool isValid = false;
+};
+
+inline std::vector<EspData> g_espEntities;
+inline std::mutex g_espMutex;
+
+// ---------------------------------------------------------------------------
+// Skeleton ESTIMASI dari kotak (proporsi SkeletonESP::BuildFromBox,
+// referensi ESP PROJECT). BUKAN tulang asli.
+// ---------------------------------------------------------------------------
+namespace SkeletonESP {
+    struct Bones {
+        ImVec2 head, neck, chest, hip;
+        ImVec2 leftShoulder, leftElbow, leftHand;
+        ImVec2 rightShoulder, rightElbow, rightHand;
+        ImVec2 leftKnee, leftFoot;
+        ImVec2 rightKnee, rightFoot;
+    };
+
+    inline void DrawBone(ImDrawList *draw, ImVec2 a, ImVec2 b, ImU32 color, float t) {
+        draw->AddLine(a, b, IM_COL32(0, 0, 0, 100), t + 2.0f);
+        draw->AddLine(a, b, color, t);
+    }
+
+    inline Bones BuildFromBox(ImVec2 rectTop, ImVec2 rectBottom) {
+        float boxW = rectBottom.x - rectTop.x;
+        float boxH = rectBottom.y - rectTop.y;
+        float cx = rectTop.x + boxW * 0.5f;
+        Bones b;
+        b.head  = {cx, rectTop.y + boxH * 0.09f};
+        b.neck  = {cx, rectTop.y + boxH * 0.18f};
+        b.chest = {cx, rectTop.y + boxH * 0.30f};
+        b.hip   = {cx, rectTop.y + boxH * 0.54f};
+        b.leftShoulder  = {cx - boxW * 0.34f, rectTop.y + boxH * 0.25f};
+        b.leftElbow     = {cx - boxW * 0.44f, rectTop.y + boxH * 0.43f};
+        b.leftHand      = {cx - boxW * 0.40f, rectTop.y + boxH * 0.61f};
+        b.rightShoulder = {cx + boxW * 0.34f, rectTop.y + boxH * 0.25f};
+        b.rightElbow    = {cx + boxW * 0.44f, rectTop.y + boxH * 0.43f};
+        b.rightHand     = {cx + boxW * 0.40f, rectTop.y + boxH * 0.61f};
+        b.leftKnee  = {cx - boxW * 0.20f, rectTop.y + boxH * 0.77f};
+        b.leftFoot  = {cx - boxW * 0.22f, rectBottom.y - boxH * 0.02f};
+        b.rightKnee = {cx + boxW * 0.20f, rectTop.y + boxH * 0.77f};
+        b.rightFoot = {cx + boxW * 0.22f, rectBottom.y - boxH * 0.02f};
+        return b;
+    }
+
+    inline void Render(ImDrawList *draw, const Bones &b, float distance) {
+        float width = std::clamp(200.0f / std::max(distance, 1.0f), 0.8f, 3.0f);
+        ImU32 color = ImGui::ColorConvertFloat4ToU32(EspConfig::skelColor);
+        const ImVec2 pts[] = {b.head, b.neck, b.chest, b.hip,
+            b.leftShoulder, b.leftElbow, b.leftHand,
+            b.rightShoulder, b.rightElbow, b.rightHand,
+            b.leftKnee, b.leftFoot, b.rightKnee, b.rightFoot};
+        const int links[][2] = {{0,1},{1,2},{2,3},{2,4},{4,5},{5,6},
+                                {2,7},{7,8},{8,9},{3,10},{10,11},{3,12},{12,13}};
+        for (auto &l : links) DrawBone(draw, pts[l[0]], pts[l[1]], color, width);
+        draw->AddCircle(b.head, width * 3.5f, color, 24, width);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Method yang di-resolve di hack_thread (pola referensi ESP PROJECT).
+// ---------------------------------------------------------------------------
+inline Vector3 (*g_WorldToScreenPoint)(void *instance, Vector3) = nullptr;
+inline Vector3 (*g_get_position)(void *instance) = nullptr;
+inline void *(*g_get_main)() = nullptr;
+inline void *(*g_get_transform)(void *instance) = nullptr;
+
+inline long (*g_get_curHP)(void *instance) = nullptr; // {{HP_GETTER}} (boleh null)
+inline long (*g_get_maxHP)(void *instance) = nullptr; // {{MAX_HP_GETTER}} (boleh null)
+inline void (*old_Target_Update)(void *instance) = nullptr;
+
+// Hook {{TARGET_CLASS}}::{{UPDATE_METHOD}} — kumpulkan posisi tiap frame.
+inline void Target_Update(void *instance) {
+    if (instance && EspConfig::enabled) {
+        long curHP = g_get_curHP ? g_get_curHP(instance) : 100;
+        long maxHP = g_get_maxHP ? g_get_maxHP(instance) : 100;
+        if (curHP > 0 && g_get_main && g_get_transform && g_get_position && g_WorldToScreenPoint) {
+            void *cam = g_get_main();
+            if (cam) {
+                void *transform = g_get_transform(instance);
+                if (transform) {
+                    Vector3 rootPos = g_get_position(transform);
+                    if (!(rootPos.x == 0.0f && rootPos.y == 0.0f && rootPos.z == 0.0f)) {
+                        // Posisi kamera (dunia) untuk jarak yang benar.
+                        void *camTransform = g_get_transform(cam);
+                        Vector3 camPos = camTransform ? g_get_position(camTransform)
+                                                      : Vector3{0, 0, 0};
+                        Vector3 feetPos = {rootPos.x, rootPos.y - EspConfig::feetOffset, rootPos.z};
+                        Vector3 headPos = {rootPos.x, rootPos.y + EspConfig::headOffset,  rootPos.z};
+                        ImVec2 displaySize = ImGui::GetIO().DisplaySize;
+                        if (displaySize.x > 0 && displaySize.y > 0) {
+                            Vector3 sHead = g_WorldToScreenPoint(cam, headPos);
+                            Vector3 sFeet = g_WorldToScreenPoint(cam, feetPos);
+                            if (sHead.z > 0.1f && sFeet.z > 0.1f) {
+                                EspData data;
+                                data.screenHead = sHead;
+                                data.screenHead.y = displaySize.y - sHead.y; // Unity -> ImGui
+                                data.screenFeet = sFeet;
+                                data.screenFeet.y = displaySize.y - sFeet.y;
+                                data.name = "{{TARGET_CLASS}}";
+                                // JARAK DUNIA (perbaikan vs referensi):
+                                float dx = rootPos.x - camPos.x;
+                                float dy = rootPos.y - camPos.y;
+                                float dz = rootPos.z - camPos.z;
+                                data.distance = sqrtf(dx*dx + dy*dy + dz*dz);
+                                data.currentHP = curHP;
+                                data.maxHP = maxHP > 0 ? maxHP : 100;
+                                data.isValid = true;
+                                if (fabsf(data.screenFeet.y - data.screenHead.y) > 5.0f) {
+                                    std::lock_guard<std::mutex> lock(g_espMutex);
+                                    g_espEntities.push_back(data);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if (old_Target_Update) old_Target_Update(instance);
+}
+
+// ---------------------------------------------------------------------------
+// Render — panggil dari draw menu SETELAH ImGui::NewFrame().
+// Ambil copy + kosongkan buffer (pola referensi ESP PROJECT).
+// ---------------------------------------------------------------------------
+inline void Esp_Render() {
+    if (!EspConfig::enabled) {
+        std::lock_guard<std::mutex> lock(g_espMutex);
+        g_espEntities.clear();
+        return;
+    }
+    ImGuiIO &io = ImGui::GetIO();
+    float currentWidth = io.DisplaySize.x;
+    float currentHeight = io.DisplaySize.y;
+
+    std::vector<EspData> entities;
+    {
+        std::lock_guard<std::mutex> lock(g_espMutex);
+        entities = g_espEntities;
+        g_espEntities.clear();
+    }
+
+    ImDrawList *draw = ImGui::GetBackgroundDrawList();
+    if (EspConfig::showFov) {
+        draw->AddCircle(ImVec2(currentWidth / 2.0f, currentHeight / 2.0f),
+                        EspConfig::fovRadius,
+                        ImGui::ColorConvertFloat4ToU32(EspConfig::lineColor), 64, 1.5f);
+    }
+
+    ImU32 espColor = ImGui::ColorConvertFloat4ToU32(EspConfig::lineColor);
+    ImU32 boxColor = ImGui::ColorConvertFloat4ToU32(EspConfig::boxColor);
+    ImU32 black = IM_COL32(0, 0, 0, 255);
+    ImVec2 screenTopCenter(currentWidth * 0.5f, 0.0f);
+
+    for (const auto &p : entities) {
+        if (!p.isValid || p.distance > EspConfig::maxDistance) continue;
+        float rawTopY = fminf(p.screenHead.y, p.screenFeet.y);
+        float bottomY = fmaxf(p.screenHead.y, p.screenFeet.y);
+        float rawHeight = bottomY - rawTopY;
+        if (rawHeight < 10.0f || rawHeight > currentHeight * 1.5f) continue;
+
+        float height = rawHeight * EspConfig::boxHeightRatio;
+        float topY = bottomY - height;
+        float width = height * EspConfig::boxWidthRatio;
+        float centerX = (p.screenHead.x + p.screenFeet.x) * 0.5f;
+        ImVec2 rectTop(centerX - width * 0.5f, topY);
+        ImVec2 rectBottom(centerX + width * 0.5f, bottomY);
+
+        if (EspConfig::snapLines) {
+            draw->AddLine(screenTopCenter, ImVec2(centerX, topY), black, 3.0f);
+            draw->AddLine(screenTopCenter, ImVec2(centerX, topY), espColor, 1.2f);
+        }
+        if (EspConfig::box) {
+            draw->AddRectFilled(rectTop, rectBottom, IM_COL32(0, 0, 0, 60), 0.0f);
+            draw->AddRect(rectTop, rectBottom, black, 0.0f, ImDrawFlags_None, 3.0f);
+            draw->AddRect(rectTop, rectBottom, boxColor, 0.0f, ImDrawFlags_None, 1.2f);
+        }
+        if (EspConfig::skeleton) {
+            SkeletonESP::Bones b = SkeletonESP::BuildFromBox(rectTop, rectBottom);
+            SkeletonESP::Render(draw, b, p.distance);
+        }
+        if (EspConfig::showName || EspConfig::showDistance) {
+            std::string label;
+            if (EspConfig::showName) label += p.name;
+            if (EspConfig::showDistance) {
+                if (!label.empty()) label += " ";
+                char buf[32]{0};
+                snprintf(buf, sizeof(buf), "[%.1fM]", p.distance);
+                label += buf;
+            }
+            float textScale = std::clamp(1.0f - (p.distance / 1000.0f), 0.6f, 1.0f);
+            ImVec2 ts = ImGui::CalcTextSize(label.c_str());
+            ImVec2 pos(centerX - ts.x * 0.5f * textScale, topY - 18.0f * textScale);
+            draw->AddText(nullptr, 14.0f * textScale, ImVec2(pos.x + 1, pos.y + 1),
+                          IM_COL32(0, 0, 0, 180), label.c_str());
+            draw->AddText(nullptr, 14.0f * textScale, pos,
+                          IM_COL32(255, 255, 255, 230), label.c_str());
+        }
+        if (EspConfig::healthBar && p.maxHP > 0) {
+            float ratio = std::clamp((float)p.currentHP / (float)p.maxHP, 0.0f, 1.0f);
+            float barW = width, barH = 5.0f;
+            ImVec2 barMin(centerX - barW * 0.5f, bottomY + 4.0f);
+            ImVec2 barMax(centerX + barW * 0.5f, bottomY + 4.0f + barH);
+            draw->AddRectFilled(barMin, barMax, IM_COL32(40, 40, 40, 200), 2.0f);
+            ImU32 hpCol = ratio > 0.6f ? IM_COL32(100, 255, 100, 255)
+                        : ratio > 0.3f ? IM_COL32(255, 200, 0, 255)
+                                       : IM_COL32(255, 80, 80, 255);
+            draw->AddRectFilled(ImVec2(barMin.x + 1, barMin.y + 1),
+                                ImVec2(barMin.x + 1 + (barW - 2) * ratio, barMax.y - 1),
+                                hpCol, 2.0f);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Resolve + hook — panggil dari hack_thread LGL SETELAH libil2cpp.so ketemu.
+// ---------------------------------------------------------------------------
+inline void Esp_SetupHooks() {
+    auto Camera = new LoadClass("UnityEngine", OBFUSCATE("Camera"));
+    auto Transform = new LoadClass("UnityEngine", OBFUSCATE("Transform"));
+    auto Component = new LoadClass("UnityEngine", OBFUSCATE("Component"));
+    if (Camera) {
+        DWORD o = Camera->GetMethodOffsetByName(OBFUSCATE("WorldToScreenPoint"), 1);
+        if (o) g_WorldToScreenPoint = (Vector3 (*)(void *, Vector3))o;
+        o = Camera->GetMethodOffsetByName(OBFUSCATE("get_main"), 0);
+        if (o) g_get_main = (void *(*)())o;
+    }
+    if (Transform) {
+        DWORD o = Transform->GetMethodOffsetByName(OBFUSCATE("get_position"), 0);
+        if (o) g_get_position = (Vector3 (*)(void *))o;
+    }
+    if (Component) {
+        DWORD o = Component->GetMethodOffsetByName(OBFUSCATE("get_transform"), 0);
+        if (o) g_get_transform = (void *(*)(void *))o;
+    }
+    // NOTE: namespace/class target dipecah generator dari {{TARGET_CLASS}}.
+    auto Target = new LoadClass("{{TARGET_NAMESPACE}}", OBFUSCATE("{{TARGET_CLASSNAME}}"));
+    if (Target) {
+        DWORD o = Target->GetMethodOffsetByName(OBFUSCATE("{{UPDATE_METHOD}}"), 0);
+        if (o) DobbyHook((void *)o, (void *)Target_Update, (void **)&old_Target_Update);
+        o = Target->GetMethodOffsetByName(OBFUSCATE("{{HP_GETTER}}"), 0);
+        if (o) g_get_curHP = (long (*)(void *))o;
+        o = Target->GetMethodOffsetByName(OBFUSCATE("{{MAX_HP_GETTER}}"), 0);
+        if (o) g_get_maxHP = (long (*)(void *))o;
+    }
+}
