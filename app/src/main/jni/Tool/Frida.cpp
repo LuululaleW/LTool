@@ -1,5 +1,9 @@
 #include "Frida.h"
-#include "Frida/arm64-v8a/frida-gum.h"
+// AUDIT (30 Nov 2026): the old include hardcoded the arm64-v8a directory,
+// so an armeabi-v7a build picked up the WRONG arch's frida-gum.h (or failed
+// to build at all). CMake already adds Frida/${CMAKE_ANDROID_ARCH_ABI} to
+// the include path — use the bare header like Disassembler.cpp does.
+#include "frida-gum.h"
 #include "Frida/gumpp/gumpp.hpp"
 #include "Il2cpp/Il2cpp.h"
 #include "Il2cpp/il2cpp-class.h"
@@ -11,17 +15,26 @@ extern std::vector<MethodInfo *> g_Methods;
 
 MethodInfo *binarySearchClosest(const uintptr_t addr)
 {
+    // AUDIT: g_Methods empty -> right = -1 -> g_Methods[-1] (UB, crash).
+    // The old comparison also truncated the pointer difference to int,
+    // which is wrong on 64-bit. Return nullptr when nothing is at/below
+    // the address; callers already handle a null result.
+    if (g_Methods.empty())
+        return nullptr;
     int left = 0;
-    int right = g_Methods.size() - 1;
+    int right = (int)g_Methods.size() - 1;
 
     while (left <= right)
     {
         int pivot = (left + right) / 2;
-        int comparison = (uintptr_t)g_Methods[pivot]->methodPointer - addr;
+        MethodInfo *candidate = g_Methods[pivot];
+        if (!candidate || !candidate->methodPointer)
+            return nullptr;
+        intptr_t comparison = (intptr_t)(uintptr_t)candidate->methodPointer - (intptr_t)addr;
 
         if (comparison == 0)
         {
-            return g_Methods[pivot];
+            return candidate;
         }
         else if (comparison > 0)
         {
@@ -32,6 +45,8 @@ MethodInfo *binarySearchClosest(const uintptr_t addr)
             left = pivot + 1;
         }
     }
+    if (right < 0 || right >= (int)g_Methods.size())
+        return nullptr;
     return g_Methods[right];
 }
 namespace Frida
@@ -53,6 +68,12 @@ namespace Frida
         void Backtracer(Gum::InvocationContext *context)
         {
             auto hookerData = context->get_listener_function_data<HookerData>();
+            // AUDIT: hookerData can be null (detached listener / stale
+            // context) and backtracer can be null when
+            // Backtracer_make_accurate() failed in the constructor. Both
+            // were dereferenced unchecked on every traced call.
+            if (!hookerData || !backtracer)
+                return;
             // hookerData->backtraced.clear();
             // hookerData->backtracing = false;
             
@@ -94,9 +115,13 @@ namespace Frida
                         }
                         if (offset <= 0x1000)
                         {
+                            auto closestClass = closestMethod->getClass();
+                            std::string className =
+                                closestClass ? closestClass->getFullName() : "(null-class)";
+                            const char *methodName = closestMethod->getName();
                             char buffer[265];
-                            sprintf(buffer, "%s::%s+0x%" PRIxPTR, closestMethod->getClass()->getFullName().c_str(),
-                                    closestMethod->getName(), offset);
+                            sprintf(buffer, "%s::%s+0x%" PRIxPTR, className.c_str(),
+                                    methodName ? methodName : "(null)", offset);
                             // LOGD("%s::%s+0x%lx => %p", closestPtr->second->getClass()->getFullName().c_str(),
                             //      closestPtr->second->getName(), gap, (void *)closestPtr->first);
 
@@ -105,13 +130,15 @@ namespace Frida
                         else
                         {
                             LOGE("Offset too big: %" PRIxPTR, offset);
-                            LOGD("%s => %p", gum_symbol_name_from_address(addr), addr);
+                            const char *sym = gum_symbol_name_from_address(addr);
+                            LOGD("%s => %p", sym ? sym : "(null)", addr);
                         }
                     }
                     else
                     {
                         LOGE("Not found: %p", (void *)addr);
-                        LOGD("%s => %p", gum_symbol_name_from_address(addr), addr);
+                        const char *sym = gum_symbol_name_from_address(addr);
+                        LOGD("%s => %p", sym ? sym : "(null)", addr);
                     }
 
                     // LOGD("%s => %p", gum_symbol_name_from_address(addr), addr);
@@ -124,6 +151,11 @@ namespace Frida
         virtual void on_enter(Gum::InvocationContext *context)
         {
             auto hookerData = context->get_listener_function_data<HookerData>();
+            // AUDIT: runs on the game's thread for every traced call.
+            // hookerData / hookerData->method were dereferenced unchecked;
+            // a stale listener entry crashed the game mid-call.
+            if (!hookerData || !hookerData->method)
+                return;
             if (hookerData->backtracing)
             {
                 Backtracer(context);
@@ -138,7 +170,9 @@ namespace Frida
                 // int idx = 0;
                 if (thiz)
                 {
-                    HookerData::collectSet[hookerData->method->getClass()].emplace(thiz);
+                    auto methodClass = hookerData->method->getClass();
+                    if (methodClass)
+                        HookerData::collectSet[methodClass].emplace(thiz);
                     // idx++;
                 }
                 // auto paramsInfo = hookerData->method->getParamsInfo();
@@ -198,9 +232,11 @@ namespace Frida
             }
 
             auto name = hookerData->method->getName();
+            auto methodClass = hookerData->method->getClass();
+            const char *className = (methodClass && methodClass->getName()) ? methodClass->getName() : "(null-class)";
             char buffer[256]{0};
-            sprintf(buffer, "%p | %s::%s", (void *)hookerData->method->getAbsAddress(),
-                    hookerData->method->getClass()->getName(), name);
+            sprintf(buffer, "%p | %s::%s", (void *)hookerData->method->getAbsAddress(), className,
+                    name ? name : "(null)");
             if (!HookerData::visited.empty())
             {
                 for (auto it = HookerData::visited.rbegin(); it != HookerData::visited.rend(); ++it)
@@ -230,12 +266,30 @@ namespace Frida
     void Init()
     {
         interceptor = Gum::Interceptor_obtain();
+        if (!interceptor)
+            LOGE("Frida::Init: Interceptor_obtain returned null, tracing disabled");
         traceListener = new TraceListener();
     }
 
     bool Trace(MethodInfo *method, HookerData *data)
     {
-        auto it = traceListeners.find(data->method->methodPointer);
+        // AUDIT: interceptor is null when Init() failed or was never called;
+        // method/data/methodPointer were dereferenced unchecked. A failed
+        // attach used to leave a half-registered listener behind.
+        if (!method || !method->methodPointer || !data || !data->method)
+        {
+            LOGE("Frida::Trace: null method or data");
+            return false;
+        }
+        if (!interceptor)
+        {
+            LOGE("Frida::Trace: interceptor not initialised");
+            return false;
+        }
+        // AUDIT: the old code looked up traceListeners by
+        // data->method->methodPointer but inserted by method->methodPointer —
+        // inconsistent keys when the two differ. One key: methodPointer.
+        auto it = traceListeners.find(method->methodPointer);
         if (it != traceListeners.end())
         {
             LOGE("Already hooked %s", data->method->getName());
@@ -252,6 +306,8 @@ namespace Frida
 
     bool Untrace(MethodInfo *method)
     {
+        if (!method || !method->methodPointer || !interceptor)
+            return false;
         auto it = traceListeners.find(method->methodPointer);
         if (it == traceListeners.end())
             return false;
@@ -263,6 +319,8 @@ namespace Frida
 
     bool isTraced(MethodInfo *method)
     {
+        if (!method || !method->methodPointer)
+            return false;
         return traceListeners.find(method->methodPointer) != traceListeners.end();
     }
 } // namespace Frida

@@ -124,6 +124,11 @@ void LoadConfig()
             fresh.visibleColor = Vec4FromJson(j["visibleColor"], fresh.visibleColor);
         if (j.contains("hiddenColor"))
             fresh.hiddenColor = Vec4FromJson(j["hiddenColor"], fresh.hiddenColor);
+        fresh.colorMode = JsonOr<std::string>(j, "colorMode", fresh.colorMode);
+        if (fresh.colorMode != "rainbow")
+            fresh.colorMode = "fixed"; // unknown value -> fixed, never crash
+        fresh.rainbowSpeed = JsonOr<float>(j, "rainbowSpeed", fresh.rainbowSpeed);
+        fresh.rainbowSpeed = std::clamp(fresh.rainbowSpeed, 0.5f, 3.0f);
         fresh.targetClass = JsonOr<std::string>(j, "targetClass", fresh.targetClass);
         fresh.healthGetter = JsonOr<std::string>(j, "healthGetter", fresh.healthGetter);
         fresh.maxHealthGetter = JsonOr<std::string>(j, "maxHealthGetter", fresh.maxHealthGetter);
@@ -162,6 +167,8 @@ void SaveConfig()
         j["skeletonColor"] = Vec4ToJson(g_config.skeletonColor);
         j["visibleColor"] = Vec4ToJson(g_config.visibleColor);
         j["hiddenColor"] = Vec4ToJson(g_config.hiddenColor);
+        j["colorMode"] = g_config.colorMode;
+        j["rainbowSpeed"] = g_config.rainbowSpeed;
         j["targetClass"] = g_config.targetClass;
         j["healthGetter"] = g_config.healthGetter;
         j["maxHealthGetter"] = g_config.maxHealthGetter;
@@ -181,6 +188,18 @@ void ResetDefaults()
     SaveConfig();
 }
 
+bool IsRainbowMode(const Config &cfg) { return cfg.colorMode == "rainbow"; }
+
+ImVec4 RainbowColor(float timeSeconds, float speed)
+{
+    float hue = std::fmod(timeSeconds * speed, 360.0f);
+    if (hue < 0.0f)
+        hue += 360.0f;
+    float r = 0.0f, g = 0.0f, b = 0.0f;
+    ImGui::ColorConvertHSVtoRGB(hue / 360.0f, 1.0f, 1.0f, r, g, b);
+    return ImVec4(r, g, b, 1.0f);
+}
+
 // --- Pengumpulan entity ---
 
 namespace
@@ -196,14 +215,28 @@ struct Resolved
     MethodInfo *w2s = nullptr;   // Camera.WorldToScreenPoint(Vector3)
     MethodInfo *isAlive = nullptr; // UnityEngine.Object.IsNativeObjectAlive
     bool tried = false;
+    int retryCount = 0;        // attempts so far (A4: retry, max 5)
+    float lastTryTime = -1.0f; // ImGui::GetTime() of the last attempt
 };
 
 Resolved &GetResolved()
 {
     static Resolved r;
+    // Retry (gap-audit A4, 30 Nov 11:53 WIB): the first attempt can
+    // happen before il2cpp has the classes ready. Retry while the
+    // essentials (camera class / WorldToScreenPoint) are missing, at
+    // most 5 times and at most once per 5 s — never every frame.
+    bool needEssential = !r.cameraClass || !r.w2s;
     if (r.tried)
-        return r;
+    {
+        if (!needEssential || r.retryCount >= 5)
+            return r;
+        if (ImGui::GetTime() - r.lastTryTime < 5.0f)
+            return r;
+    }
     r.tried = true;
+    r.retryCount++;
+    r.lastTryTime = ImGui::GetTime();
 
     r.cameraClass = Il2cpp::FindClass("UnityEngine.Camera");
     r.gameObjectClass = Il2cpp::FindClass("UnityEngine.GameObject");
@@ -330,6 +363,18 @@ void RefreshTargetsIfNeeded(const Config &cfg)
 }
 
 } // namespace
+
+// Force re-resolution of the cached Unity methods (gap-audit A4):
+// GetResolve() retries on its own (max 5x, >=5 s apart) while the
+// camera / WorldToScreenPoint are missing; this resets the cache
+// immediately (e.g. from the "retry resolve" button in DrawSettings).
+// Definisi di level namespace Esp (bukan anonymous namespace) supaya
+// cocok dengan deklarasi di Esp.h — definisi di dalam anonymous
+// namespace adalah fungsi berbeda dan membuat pemanggilan ambigu.
+void ResetResolved()
+{
+    GetResolved() = Resolved{};
+}
 
 std::vector<Entity> Collect()
 {
@@ -483,15 +528,25 @@ void Draw(const std::vector<Entity> &entities)
         return;
     const ImVec2 display = ImGui::GetIO().DisplaySize;
 
-    if (cfg.showFov)
-    {
-        const ImVec2 center(display.x * 0.5f, display.y * 0.5f);
-        draw->AddCircle(center, cfg.fovRadius, ImGui::ColorConvertFloat4ToU32(cfg.lineColor), 64, 1.5f);
-    }
-
     const ImU32 lineCol = ImGui::ColorConvertFloat4ToU32(cfg.lineColor);
     const ImU32 boxCol = ImGui::ColorConvertFloat4ToU32(cfg.boxColor);
     const ImU32 skelCol = ImGui::ColorConvertFloat4ToU32(cfg.skeletonColor);
+    // Rainbow mode (REDESIGN §9.6): one spectrum color for the whole
+    // entity — box, snap line and skeleton all follow the same hue so
+    // an entity reads as a single rainbow object. Health bar keeps
+    // its own green/amber/red colors (it encodes HP, not identity).
+    const bool rainbow = IsRainbowMode(cfg);
+    const ImU32 rainbowCol =
+        rainbow ? ImGui::ColorConvertFloat4ToU32(RainbowColor((float)ImGui::GetTime(), cfg.rainbowSpeed)) : 0;
+    const ImU32 useLineCol = rainbow ? rainbowCol : lineCol;
+    const ImU32 useBoxCol = rainbow ? rainbowCol : boxCol;
+    const ImU32 useSkelCol = rainbow ? rainbowCol : skelCol;
+
+    if (cfg.showFov)
+    {
+        const ImVec2 center(display.x * 0.5f, display.y * 0.5f);
+        draw->AddCircle(center, cfg.fovRadius, useLineCol, 64, 1.5f);
+    }
     const ImU32 black = IM_COL32(0, 0, 0, 255);
     const ImVec2 screenTopCenter(display.x * 0.5f, 0.0f);
 
@@ -518,7 +573,7 @@ void Draw(const std::vector<Entity> &entities)
         if (cfg.snapLines)
         {
             draw->AddLine(screenTopCenter, lineTarget, black, 3.0f);
-            draw->AddLine(screenTopCenter, lineTarget, lineCol, 1.2f);
+            draw->AddLine(screenTopCenter, lineTarget, useLineCol, 1.2f);
         }
 
         // 2. Box.
@@ -526,12 +581,12 @@ void Draw(const std::vector<Entity> &entities)
         {
             draw->AddRectFilled(rectTop, rectBottom, IM_COL32(0, 0, 0, 60), 0.0f);
             draw->AddRect(rectTop, rectBottom, black, 0.0f, ImDrawFlags_None, 3.0f);
-            draw->AddRect(rectTop, rectBottom, boxCol, 0.0f, ImDrawFlags_None, 1.2f);
+            draw->AddRect(rectTop, rectBottom, useBoxCol, 0.0f, ImDrawFlags_None, 1.2f);
         }
 
         // 3. Skeleton (ESTIMASI dari kotak).
         if (cfg.skeleton)
-            DrawEstimatedSkeleton(draw, rectTop, rectBottom, skelCol, e.worldDistance);
+            DrawEstimatedSkeleton(draw, rectTop, rectBottom, useSkelCol, e.worldDistance);
 
         // 4. Info: nama + jarak, lalu health bar di bawah teks.
         if (cfg.showName || cfg.showDistance)
@@ -621,9 +676,37 @@ void DrawSettings()
     ImGui::SliderFloat("Box width ratio", &cfg.boxWidthRatio, 0.3f, 1.5f, "%.2f");
     ImGui::Separator();
 
-    ImGui::ColorEdit4("Box color", (float *)&cfg.boxColor);
-    ImGui::ColorEdit4("Line color", (float *)&cfg.lineColor);
-    ImGui::ColorEdit4("Skeleton color", (float *)&cfg.skeletonColor);
+    ImGui::Separator();
+    ImGui::Text("ESP colors");
+    {
+        const char *modes[] = {"Fixed colors", "Rainbow (spectrum)"};
+        int mode = IsRainbowMode(cfg) ? 1 : 0;
+        if (ImGui::Combo("Color mode", &mode, modes, 2))
+        {
+            cfg.colorMode = mode == 1 ? "rainbow" : "fixed";
+            SaveConfig();
+        }
+    }
+    if (IsRainbowMode(cfg))
+    {
+        if (ImGui::SliderFloat("Rainbow speed", &cfg.rainbowSpeed, 0.5f, 3.0f, "%.1fx"))
+        {
+            cfg.rainbowSpeed = std::clamp(cfg.rainbowSpeed, 0.5f, 3.0f);
+            SaveConfig();
+        }
+        // Live preview swatch: the color an entity has right now.
+        ImVec4 preview = RainbowColor((float)ImGui::GetTime(), cfg.rainbowSpeed);
+        ImGui::ColorButton("##rainbowPreview", preview, ImGuiColorEditFlags_NoPicker, ImVec2(48, 0));
+        ImGui::SameLine();
+        ImGui::TextDisabled("Box, snap lines, skeleton & FOV circle all follow this hue.");
+        ImGui::TextDisabled("Fixed colors below are kept and return when you switch back.");
+    }
+    else
+    {
+        ImGui::ColorEdit4("Box color", (float *)&cfg.boxColor);
+        ImGui::ColorEdit4("Line color", (float *)&cfg.lineColor);
+        ImGui::ColorEdit4("Skeleton color", (float *)&cfg.skeletonColor);
+    }
     ImGui::Separator();
 
     TextFieldButton("Target Class", cfg.targetClass);
@@ -643,6 +726,10 @@ void DrawSettings()
     ImGui::SameLine();
     if (ImGui::Button("Reset defaults"))
         ResetDefaults();
+    ImGui::SameLine();
+    if (ImGui::Button("Coba lagi (retry resolve)"))
+        ResetResolved();
+    ImGui::TextDisabled("Retry resolve: pakai bila ESP kosong karena class Unity belum siap saat pertama dibuka.");
 
     ImGui::Separator();
     ImGui::Text("Chams (OpenGL, via glDrawElements hook)");

@@ -48,6 +48,16 @@ struct Config
     ImVec4 visibleColor = ImVec4(0.0f, 1.0f, 0.0f, 1.0f);
     ImVec4 hiddenColor = ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
 
+    // Color mode (REDESIGN §9.6): "fixed" = the colors above,
+    // "rainbow" = box / snap lines / skeleton cycle through the
+    // spectrum. Persisted in esp_config.json as "colorMode".
+    std::string colorMode = "fixed";
+    // Rainbow speed multiplier, 0.5x–3x (default 1.5x). hue =
+    // (elapsedSeconds * rainbowSpeed) % 360, so at 1.5x one full
+    // spectrum cycle takes 240 s — deliberately slow/ambient; raise
+    // the multiplier (or the formula) if a faster cycle is wanted.
+    float rainbowSpeed = 1.5f;
+
     // Kosong = semua GameObject (seperti Tool::GameObjects).
     // Isi nama lengkap class, mis. "DProject.ZombieBase".
     std::string targetClass;
@@ -81,6 +91,20 @@ void ResetDefaults();
 // tiap frame terlalu mahal). Aman dipanggil saat kamera belum ada:
 // mengembalikan vector kosong.
 std::vector<Entity> Collect();
+
+// Force re-resolution of the cached Unity methods (gap-audit A4):
+// GetResolve() retries on its own (max 5x, >=5 s apart) while the
+// camera / WorldToScreenPoint are missing; this resets the cache
+// immediately (e.g. from the "retry resolve" button in DrawSettings).
+void ResetResolved();
+
+// Rainbow color for the current moment: hue = (timeSeconds *
+// speed) % 360, full saturation/value, converted HSV -> RGB.
+// One color for the whole entity (box + snap line + skeleton use
+// the same value so an entity reads as one rainbow object).
+// Also used by DrawSettings() for the live preview swatch.
+ImVec4 RainbowColor(float timeSeconds, float speed);
+bool IsRainbowMode(const Config &cfg);
 
 // Gambar semua entity ke ImGui background draw list. Harus dipanggil
 // SETELAH ImGui::NewFrame() di draw_thread (lihat notes-d.txt).
