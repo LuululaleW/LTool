@@ -117,6 +117,10 @@ static void xdl_lzma_internal_free(ISzAllocPtr p, void *address) {
 }
 
 int xdl_lzma_decompress(uint8_t *src, size_t src_size, uint8_t **dst, size_t *dst_size) {
+  // AUDIT: a NULL/empty src (corrupt .gnu_debugdata section) reached the
+  // decoder and was dereferenced; a zero-size output left *dst NULL while
+  // the caller treated return 0 as success and dereferenced it.
+  if (NULL == src || 0 == src_size || NULL == dst || NULL == dst_size) return -1;
   size_t src_offset = 0;
   size_t dst_offset = 0;
   size_t src_remaining;

@@ -13,7 +13,14 @@ namespace Il2cpp
 {
     //@formatter:off
 
-    void Init();
+    // AUDIT 30 Nov 2026: Init() now returns bool — false means libil2cpp.so
+    // is absent (Mono game), the critical exports did not resolve, or the VM
+    // thread never answered. Callers must check it (or IsReady()) and fall
+    // back to demo mode; calling any other Il2cpp::* wrapper while !IsReady()
+    // is unsafe. MissingApiCount() counts exports xdl_sym could not resolve.
+    bool Init();
+    bool IsReady();
+    int MissingApiCount();
     // void Dump(JavaVM *jvm);
     void Dump(JNIEnv *env);
     bool EnsureAttached();
@@ -125,7 +132,12 @@ namespace Il2cpp
     template <typename T>
     T GetUnboxedValue(Il2CppObject *object)
     {
+        // AUDIT: the non-template overload returns nullptr for a null
+        // object; dereferencing it here used to crash (e.g. dumping a null
+        // boxed primitive). Return a default value instead.
         void *value = GetUnboxedValue(object);
+        if (!value)
+            return T{};
         return *static_cast<T *>(value);
     }
     Il2CppObject *RuntimeInvoke(MethodInfo *method, void *obj, void **params, Il2CppException **exc);

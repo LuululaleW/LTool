@@ -77,6 +77,7 @@ typedef struct xdl {
   bool dynsym_try_load;
   ElfW(Sym) *dynsym;   // .dynsym
   const char *dynstr;  // .dynstr
+  size_t dynstr_sz;    // .dynstr size (DT_STRSZ), 0 when unknown
 
   // .hash (SYSV hash for .dynstr)
   struct {
@@ -133,6 +134,9 @@ static int xdl_dynsym_load(xdl_t *self) {
         break;
       case DT_STRTAB:  //.dynstr
         self->dynstr = (const char *)(self->load_bias + entry->d_un.d_ptr);
+        break;
+      case DT_STRSZ:  //.dynstr size, for st_name bounds checks
+        self->dynstr_sz = (size_t)entry->d_un.d_val;
         break;
       case DT_HASH:  //.hash
         self->sysv_hash.buckets_cnt = ((const uint32_t *)(self->load_bias + entry->d_un.d_ptr))[0];
@@ -226,6 +230,10 @@ static int xdl_symtab_load_from_debugdata(xdl_t *self, int file_fd, size_t file_
   void *debugdata = NULL;
   ElfW(Shdr) *shdrs = NULL;
   int r = -1;
+  // AUDIT note: declared up here, not at first use — several `goto end`
+  // below jump over this point, and jumping over an initialisation is an
+  // error in C++ (and fragile in C).
+  size_t shstrtab_sz = 0;
 
   // get zipped .gnu_debugdata
   uint8_t *debugdata_zip = (uint8_t *)xdl_read_file_to_heap_by_section(file_fd, file_sz, shdr_debugdata);
@@ -235,6 +243,9 @@ static int xdl_symtab_load_from_debugdata(xdl_t *self, int file_fd, size_t file_
   size_t debugdata_sz;
   if (0 != xdl_lzma_decompress(debugdata_zip, shdr_debugdata->sh_size, (uint8_t **)&debugdata, &debugdata_sz))
     goto end;
+  // AUDIT: decompress can report success with a NULL buffer on empty output;
+  // the ELF header read below would dereference it.
+  if (NULL == debugdata) goto end;
 
   // get ELF header
   ElfW(Ehdr) *ehdr = (ElfW(Ehdr) *)debugdata;
@@ -249,9 +260,13 @@ static int xdl_symtab_load_from_debugdata(xdl_t *self, int file_fd, size_t file_
   if (SHN_UNDEF == ehdr->e_shstrndx || ehdr->e_shstrndx >= ehdr->e_shnum) goto end;
   char *shstrtab = (char *)xdl_get_memory_by_section(debugdata, debugdata_sz, shdrs + ehdr->e_shstrndx);
   if (NULL == shstrtab) goto end;
+  shstrtab_sz = (shdrs + ehdr->e_shstrndx)->sh_size;
 
   // find .symtab & .strtab
   for (ElfW(Shdr) *shdr = shdrs; shdr < shdrs + ehdr->e_shnum; shdr++) {
+    // AUDIT: sh_name is an offset into .shstrtab; a corrupt value read past
+    // the buffer in the strcmp below. Validate it first.
+    if (shdr->sh_name >= shstrtab_sz) continue;
     char *shdr_name = shstrtab + shdr->sh_name;
 
     if (SHT_SYMTAB == shdr->sh_type && 0 == strcmp(".symtab", shdr_name)) {
@@ -260,6 +275,8 @@ static int xdl_symtab_load_from_debugdata(xdl_t *self, int file_fd, size_t file_
       ElfW(Shdr) *shdr_strtab = shdrs + shdr->sh_link;
       if (SHT_STRTAB != shdr_strtab->sh_type) continue;
 
+      // AUDIT: sh_entsize == 0 would divide by zero below.
+      if (0 == shdr->sh_entsize) continue;
       // get .symtab & .strtab
       ElfW(Sym) *symtab = (ElfW(Sym) *)xdl_read_memory_to_heap_by_section(debugdata, debugdata_sz, shdr);
       if (NULL == symtab) continue;
@@ -293,6 +310,9 @@ static int xdl_symtab_load(xdl_t *self) {
   int r = -1;
   ElfW(Shdr) *shdrs = NULL;
   char *shstrtab = NULL;
+  // AUDIT note: see xdl_symtab_load_from_debugdata — hoisted for the same
+  // `goto end` reason.
+  size_t shstrtab_sz = 0;
 
   // get base address
   uintptr_t vaddr_min = UINTPTR_MAX;
@@ -339,9 +359,13 @@ static int xdl_symtab_load(xdl_t *self) {
   if (SHN_UNDEF == ehdr->e_shstrndx || ehdr->e_shstrndx >= ehdr->e_shnum) goto end;
   shstrtab = (char *)xdl_read_file_to_heap_by_section(file_fd, file_sz, shdrs + ehdr->e_shstrndx);
   if (NULL == shstrtab) goto end;
+  shstrtab_sz = (shdrs + ehdr->e_shstrndx)->sh_size;
 
   // find .symtab & .strtab
   for (ElfW(Shdr) *shdr = shdrs; shdr < shdrs + ehdr->e_shnum; shdr++) {
+    // AUDIT: sh_name is an offset into .shstrtab; a corrupt value read past
+    // the buffer in the strcmp below. Validate it first.
+    if (shdr->sh_name >= shstrtab_sz) continue;
     char *shdr_name = shstrtab + shdr->sh_name;
 
     if (SHT_SYMTAB == shdr->sh_type && 0 == strcmp(".symtab", shdr_name)) {
@@ -350,6 +374,8 @@ static int xdl_symtab_load(xdl_t *self) {
       ElfW(Shdr) *shdr_strtab = shdrs + shdr->sh_link;
       if (SHT_STRTAB != shdr_strtab->sh_type) continue;
 
+      // AUDIT: sh_entsize == 0 would divide by zero below.
+      if (0 == shdr->sh_entsize) continue;
       // get .symtab & .strtab
       ElfW(Sym) *symtab = (ElfW(Sym) *)xdl_read_file_to_heap_by_section(file_fd, file_sz, shdr);
       if (NULL == symtab) continue;
@@ -580,6 +606,8 @@ static ElfW(Sym) *xdl_dynsym_find_symbol_use_sysv_hash(xdl_t *self, const char *
   for (uint32_t i = self->sysv_hash.buckets[hash % self->sysv_hash.buckets_cnt]; 0 != i;
        i = self->sysv_hash.chains[i]) {
     ElfW(Sym) *sym = self->dynsym + i;
+    // AUDIT: st_name past the end of .dynstr read out of bounds in strcmp.
+    if (self->dynstr_sz > 0 && sym->st_name >= self->dynstr_sz) continue;
     if (0 != strcmp(self->dynstr + sym->st_name, sym_name)) continue;
     return sym;
   }
@@ -608,8 +636,11 @@ static ElfW(Sym) *xdl_dynsym_find_symbol_use_gnu_hash(xdl_t *self, const char *s
     uint32_t sym_hash = self->gnu_hash.chains[i - self->gnu_hash.symoffset];
 
     if ((hash | (uint32_t)1) == (sym_hash | (uint32_t)1)) {
-      if (0 == strcmp(self->dynstr + sym->st_name, sym_name)) {
-        return sym;
+      // AUDIT: st_name past the end of .dynstr read out of bounds in strcmp.
+      if (self->dynstr_sz == 0 || sym->st_name < self->dynstr_sz) {
+        if (0 == strcmp(self->dynstr + sym->st_name, sym_name)) {
+          return sym;
+        }
       }
     }
 
@@ -669,6 +700,10 @@ void *xdl_dsym(void *handle, const char *symbol, size_t *symbol_size) {
     ElfW(Sym) *sym = self->symtab + i;
 
     if (!XDL_SYMTAB_IS_EXPORT_SYM(sym->st_shndx)) continue;
+    // AUDIT: a corrupt/odd st_name >= strtab_sz made
+    // `self->strtab_sz - sym->st_name` underflow to a huge size_t, so
+    // strncmp read far past the end of .strtab. Skip such entries.
+    if (sym->st_name >= self->strtab_sz) continue;
     if (0 != strncmp(self->strtab + sym->st_name, symbol, self->strtab_sz - sym->st_name)) continue;
 
     if (NULL != symbol_size) *symbol_size = sym->st_size;
@@ -731,9 +766,12 @@ static void *xdl_open_by_addr(void *addr) {
 
 static bool xdl_sym_is_match(ElfW(Sym) *sym, uintptr_t offset, bool is_symtab) {
   if (is_symtab) {
-    if (!XDL_SYMTAB_IS_EXPORT_SYM(sym->st_shndx)) false;
+    // AUDIT: the old code wrote `false;` here — a bare expression statement,
+    // NOT a return. A non-export symbol fell through to the offset check and
+    // could be reported as a match. Must return false.
+    if (!XDL_SYMTAB_IS_EXPORT_SYM(sym->st_shndx)) return false;
   } else {
-    if (!XDL_DYNSYM_IS_EXPORT_SYM(sym->st_shndx)) false;
+    if (!XDL_DYNSYM_IS_EXPORT_SYM(sym->st_shndx)) return false;
   }
 
   return ELF_ST_TYPE(sym->st_info) != STT_TLS && offset >= sym->st_value &&
@@ -822,11 +860,15 @@ int xdl_addr(void *addr, xdl_info_t *info, void **cache) {
   // keep looking for: symbol name, symbol offset, symbol size
   ElfW(Sym) *sym;
   if (NULL != (sym = xdl_sym_by_addr((void *)handle, addr))) {
-    info->dli_sname = handle->dynstr + sym->st_name;
+    // AUDIT: only expose the name when st_name is inside .dynstr; a bogus
+    // offset would hand the caller a wild pointer to print.
+    if (handle->dynstr_sz == 0 || sym->st_name < handle->dynstr_sz)
+      info->dli_sname = handle->dynstr + sym->st_name;
     info->dli_saddr = (void *)(handle->load_bias + sym->st_value);
     info->dli_ssize = sym->st_size;
   } else if (NULL != (sym = xdl_dsym_by_addr((void *)handle, addr))) {
-    info->dli_sname = handle->strtab + sym->st_name;
+    if (sym->st_name < handle->strtab_sz)
+      info->dli_sname = handle->strtab + sym->st_name;
     info->dli_saddr = (void *)(handle->load_bias + sym->st_value);
     info->dli_ssize = sym->st_size;
   }

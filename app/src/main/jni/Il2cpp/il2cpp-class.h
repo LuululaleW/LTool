@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <type_traits>
 #include <vector>
 // #include "And64InlineHook/And64InlineHook.hpp"
 #include "Dobby/include/dobby.h"
@@ -407,41 +408,80 @@ struct BigDouble
 
 //////////////////////////TEMPLATE IMPL/////////////////////////////
 
+// AUDIT (Unity crash-hardening, 30 Nov 2026): every invoke path below used
+// to dereference the MethodInfo* and its methodPointer unchecked. A missing
+// method (renamed/removed in another Unity version, stripped build, or a
+// class that does not exist in this game) made getMethod() return null and
+// the very next call jumped through null -> SIGSEGV in the game thread.
+// All invoke helpers now return a default value (or no-op for void) instead
+// of crashing; callers that need the value must null-check the result.
+template <typename T>
+T _il2cpp_default_return()
+{
+    if constexpr (std::is_void_v<T>)
+    {
+        return;
+    }
+    else
+    {
+        return T{};
+    }
+}
+
 template <typename T>
 T Il2CppObject::invoke_method(MethodInfo *method)
 {
+    if (!this || !klass || !method)
+        return _il2cpp_default_return<T>();
     return method->invoke<T>(this);
 }
 
 template <typename T, typename... Args>
 T Il2CppObject::invoke_method(const char *methodName, Args... args)
 {
+    if (!this || !klass || !methodName)
+        return _il2cpp_default_return<T>();
     MethodInfo *method = klass->getMethod(methodName);
+    if (!method)
+        return _il2cpp_default_return<T>();
     return invoke_method<T>(method, std::forward<Args>(args)...);
 }
 
 template <typename T>
 T Il2CppObject::invoke_method(const char *methodName)
 {
+    if (!this || !klass || !methodName)
+        return _il2cpp_default_return<T>();
     return invoke_method<T>(klass->getMethod(methodName));
 }
 
 template <typename T, typename... Args>
 T Il2CppObject::invoke_method(MethodInfo *method, Args &&...args)
 {
+    if (!this || !klass || !method)
+        return _il2cpp_default_return<T>();
     return method->invoke<T>(this, std::forward<Args>(args)...);
 }
 
 template <typename T>
 void *MethodInfo::replace(T func)
 {
+    if (!this || !methodPointer)
+    {
+        LOGE("MethodInfo::replace: null method or methodPointer (method may not exist in this game)");
+        return nullptr;
+    }
     if (_isAlreadyHooked((uintptr_t)methodPointer))
     {
         LOGD("Already hooked");
         return nullptr;
     }
-    void *orig;
-    DobbyHook(methodPointer, (void *)func, &orig);
+    void *orig = nullptr;
+    if (DobbyHook(methodPointer, (void *)func, &orig) != 0 || !orig)
+    {
+        LOGE("MethodInfo::replace: DobbyHook failed for %p", methodPointer);
+        return nullptr;
+    }
     _addToHookedMap((uintptr_t)methodPointer, (uintptr_t)orig);
     return orig;
 }
@@ -449,8 +489,12 @@ void *MethodInfo::replace(T func)
 template <typename T, typename... Args>
 T MethodInfo::invoke_static(Args... args)
 {
+    if (!this || !methodPointer)
+        return _il2cpp_default_return<T>();
     using Invoker = T (*)(Args..., MethodInfo *);
     auto address = _getHookedMap((uintptr_t)this->methodPointer);
+    if (!address)
+        return _il2cpp_default_return<T>();
     auto invoker = reinterpret_cast<Invoker>(address);
     return invoker(std::forward<Args>(args)..., this);
 }
@@ -458,8 +502,12 @@ T MethodInfo::invoke_static(Args... args)
 template <typename T, typename... Args>
 T MethodInfo::invoke(Il2CppObject *instance)
 {
+    if (!this || !methodPointer || !instance)
+        return _il2cpp_default_return<T>();
     using Invoker = T (*)(Il2CppObject *, MethodInfo *);
     auto address = _getHookedMap((uintptr_t)this->methodPointer);
+    if (!address)
+        return _il2cpp_default_return<T>();
     auto invoker = reinterpret_cast<Invoker>(address);
     return invoker(instance, this);
 }
@@ -467,8 +515,12 @@ T MethodInfo::invoke(Il2CppObject *instance)
 template <typename T, typename... Args>
 T MethodInfo::invoke(Il2CppObject *instance, Args &&...args)
 {
+    if (!this || !methodPointer || !instance)
+        return _il2cpp_default_return<T>();
     using Invoker = T (*)(Il2CppObject *, Args..., MethodInfo *);
     auto address = _getHookedMap((uintptr_t)this->methodPointer);
+    if (!address)
+        return _il2cpp_default_return<T>();
     auto invoker = reinterpret_cast<Invoker>(address);
     return invoker(instance, std::forward<Args>(args)..., this);
 }
@@ -476,7 +528,11 @@ T MethodInfo::invoke(Il2CppObject *instance, Args &&...args)
 template <typename T>
 T Il2CppObject::getField(const char *name)
 {
+    if (!this || !klass || !name)
+        return T{};
     auto field = klass->getField(name);
+    if (!field)
+        return T{};
     return field->getValue<T>(this);
     //        auto offset = _getFieldOffset(name);
     //        return (T) _getField(name);
@@ -486,24 +542,37 @@ T Il2CppObject::getField(const char *name)
 template <typename T>
 void Il2CppObject::setField(const char *name, T newValue)
 {
+    if (!this || !klass || !name)
+        return;
     auto field = klass->getField(name);
+    if (!field)
+        return;
     return field->setValue<T>(this, newValue);
 }
 
 template <typename T>
 Il2CppObject *ValueType<T>::box(Il2CppImage *image, const char *klassName)
 {
+    if (!image || !klassName)
+        return nullptr;
     auto klass = image->getClass(klassName);
     return box(klass);
 }
 template <typename T>
 Il2CppObject *ValueType<T>::box(Il2CppClass *klass)
 {
+    if (!klass)
+        return nullptr;
     return Il2cpp::GetBoxedValue(klass, this);
 }
 
 template <typename T, typename... Args>
 T Il2CppClass::invoke_static_method(const char *name, Args &&...args)
 {
-    return this->getMethod(name)->invoke_static<T>(std::forward<Args>(args)...);
+    if (!this || !name)
+        return _il2cpp_default_return<T>();
+    auto method = this->getMethod(name);
+    if (!method)
+        return _il2cpp_default_return<T>();
+    return method->invoke_static<T>(std::forward<Args>(args)...);
 }

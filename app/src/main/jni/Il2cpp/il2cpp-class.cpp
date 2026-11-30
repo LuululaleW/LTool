@@ -34,6 +34,8 @@ void AddCustomDumpHandler(std::function<nlohmann::ordered_json(Il2CppObject *, I
 
 nlohmann::ordered_json Handler(Il2CppObject *object, Il2CppType *type, size_t maxDepth)
 {
+    if (!type)
+        return nlohmann::ordered_json{};
     for (auto callback : callbacks)
     {
         auto res = callback(object, type, maxDepth);
@@ -60,7 +62,21 @@ void ChangeMaxListArraySize(size_t size, std::function<void()> callback)
 nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::vector<uintptr_t> &visited,
                                   size_t maxDepth)
 {
+    // AUDIT: type was dereferenced unchecked (getName()/isPointer()...).
+    // A field whose type resolution failed, or a null object walked from a
+    // half-initialised class, crashed here. Null type/object now degrade
+    // to a placeholder string instead of SIGSEGV.
+    if (!type)
+    {
+        return "(null-type)";
+    }
     // LOGD(("DumpObject %llX %s"), object, type->getName());
+
+    const char *typeName = type->getName();
+    if (!typeName)
+    {
+        return "(null-type-name)";
+    }
 
     if (type->isPointer())
     {
@@ -74,7 +90,7 @@ nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::v
     }
 
     // THE ORDER OF THIS IS IMPORTANT!
-    if (std::string(type->getName()) == "System.String")
+    if (std::string(typeName) == "System.String")
     {
         auto strObj = (Il2CppString *)object;
         if (strObj)
@@ -88,55 +104,60 @@ nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::v
     }
     else if (type->isPrimitive())
     {
-        if (strcmp(type->getName(), "System.Int32") == 0)
+        if (strcmp(typeName, "System.Int32") == 0)
         {
             return Il2cpp::GetUnboxedValue<int32_t>(object);
         }
-        else if (strcmp(type->getName(), "System.Byte") == 0)
+        else if (strcmp(typeName, "System.Byte") == 0)
         {
             return Il2cpp::GetUnboxedValue<uint8_t>(object);
         }
-        else if (strcmp(type->getName(), "System.Char") == 0)
+        else if (strcmp(typeName, "System.Char") == 0)
         {
             return Il2cpp::GetUnboxedValue<wchar_t>(object);
         }
-        else if (strcmp(type->getName(), "System.UInt32") == 0)
+        else if (strcmp(typeName, "System.UInt32") == 0)
         {
             return Il2cpp::GetUnboxedValue<uint32_t>(object);
         }
-        else if (strcmp(type->getName(), "System.Int64") == 0)
+        else if (strcmp(typeName, "System.Int64") == 0)
         {
             return Il2cpp::GetUnboxedValue<int64_t>(object);
         }
-        else if (strcmp(type->getName(), "System.UInt64") == 0)
+        else if (strcmp(typeName, "System.UInt64") == 0)
         {
             return Il2cpp::GetUnboxedValue<uint64_t>(object);
         }
-        else if (strcmp(type->getName(), "System.Single") == 0)
+        else if (strcmp(typeName, "System.Single") == 0)
         {
             return Il2cpp::GetUnboxedValue<float>(object);
         }
-        else if (strcmp(type->getName(), "System.Double") == 0)
+        else if (strcmp(typeName, "System.Double") == 0)
         {
             return Il2cpp::GetUnboxedValue<double>(object);
         }
-        else if (strcmp(type->getName(), "System.Boolean") == 0)
+        else if (strcmp(typeName, "System.Boolean") == 0)
         {
             return Il2cpp::GetUnboxedValue<bool>(object);
         }
-        else if (strcmp(type->getName(), "System.Int16") == 0)
+        else if (strcmp(typeName, "System.Int16") == 0)
         {
             return Il2cpp::GetUnboxedValue<int16_t>(object);
         }
-        else if (strcmp(type->getName(), "System.UInt16") == 0)
+        else if (strcmp(typeName, "System.UInt16") == 0)
         {
             return Il2cpp::GetUnboxedValue<uint16_t>(object);
         }
         else
         {
-            LOGD("Unhandled primitive type: %s", type->getName());
+            LOGD("Unhandled primitive type: %s", typeName);
             // Handle other primitive types here
-            auto str = object->invoke_method<Il2CppString *>("ToString")->to_string();
+            if (!object)
+                return "(null-primitive)";
+            auto toStringResult = object->invoke_method<Il2CppString *>("ToString");
+            if (!toStringResult)
+                return "(null-tostring)";
+            auto str = toStringResult->to_string();
             return str;
         }
     }
@@ -144,7 +165,10 @@ nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::v
     {
         if (object)
         {
-            auto str = object->invoke_method<Il2CppString *>("ToString")->to_string();
+            auto toStringResult = object->invoke_method<Il2CppString *>("ToString");
+            if (!toStringResult)
+                return "(null-tostring)";
+            auto str = toStringResult->to_string();
             return str;
         }
         else
@@ -180,7 +204,7 @@ nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::v
         if (object)
         {
             // addVisited(visited, object);
-            if (strstr(type->getName(), "[,]"))
+            if (strstr(typeName, "[,]"))
             {
                 return "(unhandled-multi-dimensional-array)";
             }
@@ -190,10 +214,10 @@ nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::v
             for (int i = 0; i < std::min(arrLen, uint32_t(ListArraySize)); i++)
             {
                 auto current = arr->invoke_method<Il2CppObject *>("System.Collections.IList.get_Item", i);
-                if (current)
+                if (current && current->klass)
                 {
                     auto currentType = Il2cpp::GetClassType(current->klass);
-                    if (currentType->isPrimitive() || currentType->isEnum())
+                    if (currentType && (currentType->isPrimitive() || currentType->isEnum()))
                     {
                         array.push_back(DumpObject(current, currentType, visited, maxDepth - 1));
                     }
@@ -239,10 +263,10 @@ nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::v
             for (int i = 0; i < std::min(listLen, ListArraySize); i++)
             {
                 auto current = list->invoke_method<Il2CppObject *>("System.Collections.IList.get_Item", i);
-                if (current)
+                if (current && current->klass)
                 {
                     auto currentType = Il2cpp::GetClassType(current->klass);
-                    if (currentType->isPrimitive() || currentType->isEnum())
+                    if (currentType && (currentType->isPrimitive() || currentType->isEnum()))
                     {
                         arr.push_back(DumpObject(current, currentType, visited, maxDepth - 1));
                     }
@@ -250,13 +274,15 @@ nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::v
                     {
 
                         auto custom = Handler(current, currentType, maxDepth);
+                        const char *typeNameForKey =
+                            (currentType && currentType->getName()) ? currentType->getName() : "(null-type)";
                         if (!custom.empty())
                         {
-                            arr.push_back({{currentType->getName(), custom}});
+                            arr.push_back({{typeNameForKey, custom}});
                         }
                         else
                         {
-                            arr.push_back({{currentType->getName(), current->dump(visited, maxDepth - 1)}});
+                            arr.push_back({{typeNameForKey, current->dump(visited, maxDepth - 1)}});
                         }
                     }
                     // arr.push_back(DumpObject(current, currentType, maxDepth - 1));
@@ -284,6 +310,8 @@ nlohmann::ordered_json DumpObject(Il2CppObject *object, Il2CppType *type, std::v
 
 nlohmann::ordered_json Il2CppObject::dump(std::vector<uintptr_t> &visited, int maxDepth, bool direct)
 {
+    if (!this || !klass)
+        return "(null-object)";
     if (NoCircularReference)
     {
         if (isVisited(visited, this))
@@ -300,9 +328,11 @@ nlohmann::ordered_json Il2CppObject::dump(std::vector<uintptr_t> &visited, int m
         return "(" + toHex((uintptr_t)this) + ")";
 
     auto thisType = Il2cpp::GetClassType(this->klass);
+    if (!thisType)
+        return "(null-type)";
 
     if (direct || (thisType->isArray() || thisType->isList() || thisType->isEnum() ||
-                   std::string(thisType->getName()) == "System.String"))
+                   (thisType->getName() && std::string(thisType->getName()) == "System.String")))
         return DumpObject(this, thisType, visited, maxDepth);
 
     // if (thisType->isPrimitive())
@@ -329,16 +359,20 @@ nlohmann::ordered_json Il2CppObject::dump(std::vector<uintptr_t> &visited, int m
     nlohmann::ordered_json j;
     for (auto field : fields)
     {
-
+        if (!field)
+            continue;
         auto fieldType = field->getType();
         auto fieldName = field->getName();
+        if (!fieldType || !fieldName)
+            continue;
 
         if (Il2cpp::GetTypeIsStatic(fieldType) || Il2cpp::GetFieldFlags(field) & FIELD_ATTRIBUTE_STATIC)
         {
             continue;
         }
 
-        auto jsonKey = Util::extractClassNameFromTypename(fieldType->getName()) + " " + fieldName;
+        const char *fieldTypeName = fieldType->getName();
+        auto jsonKey = Util::extractClassNameFromTypename(fieldTypeName ? fieldTypeName : "(null-type)") + " " + fieldName;
         auto fieldObject = Il2cpp::GetFieldValueObject(this, field);
         j[jsonKey] = DumpObject(fieldObject, fieldType, visited, maxDepth);
     }
@@ -371,25 +405,77 @@ std::pair<Il2CppObject *, nlohmann::ordered_json> Il2CppObject::dump(const std::
             std::string _, val;
             iss >> _ >> val;
             auto objKlass = Il2cpp::GetObjectClass(object);
+            if (!objKlass)
+            {
+                object = nullptr;
+                break;
+            }
             // LOGPTR(objKlass);
             // LOGPTR(klass);
             // LOGD("%s | %s %s", objKlass->getFullName().c_str(), _.c_str(), val.c_str());
             auto type = Il2cpp::GetClassType(objKlass);
+            if (!type)
+            {
+                object = nullptr;
+                break;
+            }
             if (type->isArray())
             {
                 auto arr = (Il2CppArray<Il2CppObject *> *)object;
-                auto index = std::stoi(path);
+                // AUDIT: std::stoi threw std::invalid_argument on a
+                // non-numeric path segment (uncaught -> std::terminate ->
+                // crash). Validate first; a bad segment ends the walk.
+                int index = 0;
+                try
+                {
+                    index = std::stoi(path);
+                }
+                catch (...)
+                {
+                    object = nullptr;
+                    break;
+                }
+                if (index < 0 || (uint32_t)index >= arr->length())
+                {
+                    object = nullptr;
+                    break;
+                }
                 object = arr->invoke_method<Il2CppObject *>("System.Collections.IList.get_Item", index);
             }
             else if (type->isList())
             {
                 auto list = (List<Il2CppObject *> *)object;
-                auto index = std::stoi(path);
+                int index = 0;
+                try
+                {
+                    index = std::stoi(path);
+                }
+                catch (...)
+                {
+                    object = nullptr;
+                    break;
+                }
+                if (index < 0 || index >= list->size())
+                {
+                    object = nullptr;
+                    break;
+                }
                 object = list->invoke_method<Il2CppObject *>("System.Collections.IList.get_Item", index);
             }
             else
             {
-                object = Il2cpp::GetFieldValueObject(object, objKlass->getField(val.c_str()));
+                if (val.empty())
+                {
+                    object = nullptr;
+                    break;
+                }
+                auto field = objKlass->getField(val.c_str());
+                if (!field)
+                {
+                    object = nullptr;
+                    break;
+                }
+                object = Il2cpp::GetFieldValueObject(object, field);
             }
             // LOGPTR(object);
         }
@@ -418,7 +504,10 @@ const char *Il2CppClass::getName()
 
 std::string Il2CppClass::getFullName()
 {
-    auto typeName = Il2cpp::GetClassType(this)->getName();
+    if (!this)
+        return "(null-class)";
+    auto klassType = Il2cpp::GetClassType(this);
+    const char *typeName = klassType ? klassType->getName() : nullptr;
     // im sure i've encounter a case where `typeName` is nullptr
     if (typeName && strlen(typeName) > 0)
     {
@@ -426,8 +515,10 @@ std::string Il2CppClass::getFullName()
     }
     else
     {
-        std::string name = this->getName();
-        std::string_view namespaze = getNamespace();
+        const char *rawName = this->getName();
+        std::string name = rawName ? rawName : "(null)";
+        const char *rawNs = getNamespace();
+        std::string_view namespaze = rawNs ? std::string_view(rawNs) : std::string_view();
         if (!namespaze.empty())
         {
             name.insert(0, ".");
@@ -459,25 +550,35 @@ const char *Il2CppImage::getName()
 
 MethodInfo *Il2CppClass::getMethod(const char *name, size_t argsCount)
 {
+    if (!this || !name)
+        return nullptr;
     return Il2cpp::GetClassMethod(this, name, argsCount);
 }
 
 MethodInfo *Il2CppClass::getMethod(const char *name, std::vector<std::string> args)
 {
-
+    if (!this || !name)
+        return nullptr;
     for (auto m : this->getMethods())
     {
+        if (!m)
+            continue;
         int matched = 0;
         const char *methodName = m->getName();
-        if (strcmp(methodName, name) == 0)
+        if (methodName && strcmp(methodName, name) == 0)
         {
             for (int i = 0; i < args.size(); i++)
             {
+                if (i >= (int)Il2cpp::GetMethodParamCount(m))
+                {
+                    matched = 0;
+                    break;
+                }
                 Il2CppType *arg = Il2cpp::GetMethodParam(m, i);
                 if (arg)
                 {
                     auto typeName = arg->getName();
-                    if (strcmp(typeName, args[i].c_str()) == 0)
+                    if (typeName && strcmp(typeName, args[i].c_str()) == 0)
                     {
                         matched++;
                     }
@@ -486,7 +587,7 @@ MethodInfo *Il2CppClass::getMethod(const char *name, std::vector<std::string> ar
                         LOGD("Argument at index %d didn't matched requested "
                              "argument!\n\tRequested: %s\n\tActual: "
                              "%s\nnSkipping function...",
-                             i, args[i].c_str(), typeName);
+                             i, args[i].c_str(), typeName ? typeName : "(null)");
                         matched = 0;
                         break;
                     }
@@ -495,7 +596,8 @@ MethodInfo *Il2CppClass::getMethod(const char *name, std::vector<std::string> ar
         }
         if (matched == args.size())
         {
-            LOGD("%s - [%s] %s::%s: %p", getImage()->getName(), getNamespace(), getName(), name, m);
+            auto img = getImage();
+            LOGD("%s - [%s] %s::%s: %p", img ? img->getName() : "(null-image)", getNamespace(), getName(), name, m);
             return m;
         }
     }
@@ -576,47 +678,102 @@ std::vector<std::pair<const char *, Il2CppType *>> MethodInfo::getParamsInfo()
 
 MethodInfo *MethodInfo::inflate(std::initializer_list<Il2CppClass *> types)
 {
+    if (!this)
+        return nullptr;
     if (types.size() != Il2cpp::GetMethodGenericCount(this))
     {
         LOGE("Types generic count doesn't match");
         return nullptr;
     }
-    static auto corlib = Il2cpp::GetCorlib();
-    static auto systemType = corlib->getClass("System.Type");
+    // AUDIT: Il2CppArray<T> has a fixed data[32] — writing more than 32
+    // type arguments overflows the array object. Reject instead of corrupting
+    // the heap.
+    if (types.size() > 32)
+    {
+        LOGE("MethodInfo::inflate: too many generic args (%zu > 32)", types.size());
+        return nullptr;
+    }
+    // AUDIT: `static auto corlib = ...` cached a null forever when inflate()
+    // was first called before il2cpp was ready. Retry the lookup instead.
+    static Il2CppImage *corlib = nullptr;
+    if (!corlib)
+        corlib = Il2cpp::GetCorlib();
+    if (!corlib)
+        return nullptr;
+    static Il2CppClass *systemType = nullptr;
+    if (!systemType)
+        systemType = corlib->getClass("System.Type");
+    if (!systemType)
+        return nullptr;
     auto array = Il2cpp::ArrayNewGeneric<Il2CppObject *>(systemType, types.size());
+    if (!array)
+        return nullptr;
     int i = 0;
     for (auto type : types)
     {
+        if (!type)
+            return nullptr;
         auto typeObj = Il2cpp::GetTypeObject(Il2cpp::GetClassType(type));
+        if (!typeObj)
+            return nullptr;
         array->data[i] = typeObj;
         i++;
     }
     auto methodObj = this->getObject();
+    if (!methodObj)
+        return nullptr;
     auto result = methodObj->invoke_method<Il2CppReflectionMethod *>("MakeGenericMethod", array);
+    if (!result)
+        return nullptr;
     return Il2cpp::GetMethodFromReflection(result);
 }
 
 Il2CppClass *Il2CppClass::inflate(std::initializer_list<Il2CppClass *> types)
 {
+    if (!this)
+        return nullptr;
     // TODO: check generic count
     // if (types.size() != Il2cpp::GetMethodGenericCount(this))
     // {
     //     LOGE("Types generic count doesn't match");
     //     return nullptr;
     // }
-    static auto corlib = Il2cpp::GetCorlib();
-    static auto systemType = corlib->getClass("System.Type");
+    if (types.size() > 32)
+    {
+        LOGE("Il2CppClass::inflate: too many generic args (%zu > 32)", types.size());
+        return nullptr;
+    }
+    static Il2CppImage *corlib = nullptr;
+    if (!corlib)
+        corlib = Il2cpp::GetCorlib();
+    if (!corlib)
+        return nullptr;
+    static Il2CppClass *systemType = nullptr;
+    if (!systemType)
+        systemType = corlib->getClass("System.Type");
+    if (!systemType)
+        return nullptr;
     auto array = Il2cpp::ArrayNewGeneric<Il2CppObject *>(systemType, types.size());
+    if (!array)
+        return nullptr;
     int i = 0;
     for (auto type : types)
     {
+        if (!type)
+            return nullptr;
         auto typeObj = Il2cpp::GetTypeObject(Il2cpp::GetClassType(type));
+        if (!typeObj)
+            return nullptr;
         array->data[i] = typeObj;
         i++;
     }
     // auto methodObj = this->getObject();
     auto obj = Il2cpp::GetTypeObject(Il2cpp::GetClassType(this));
+    if (!obj)
+        return nullptr;
     auto result = obj->invoke_method<Il2CppReflectionType *>("MakeGenericType", array);
+    if (!result)
+        return nullptr;
     return Il2cpp::GetClassFromSystemType(result);
 }
 
@@ -637,26 +794,39 @@ uintptr_t MethodInfo::_getHookedMap(uintptr_t ptr)
 
 uintptr_t Il2CppObject::_getFieldOffset(const char *name)
 {
-    return Il2cpp::GetFieldOffset(this->klass->getField(name));
+    if (!this || !klass || !name)
+        return 0;
+    auto field = this->klass->getField(name);
+    if (!field)
+        return 0;
+    return Il2cpp::GetFieldOffset(field);
 }
 
 FieldInfo *Il2CppClass::getField(const char *fieldName)
 {
+    if (!this || !fieldName)
+        return nullptr;
     return Il2cpp::GetClassField(this, fieldName);
 }
 
 size_t Il2CppClass::getSize()
 {
+    if (!this)
+        return 0;
     return Il2cpp::GetClassSize(this);
 }
 
 Il2CppImage *Il2CppClass::getImage()
 {
+    if (!this)
+        return nullptr;
     return Il2cpp::GetClassImage(this);
 }
 
 const char *Il2CppClass::getNamespace()
 {
+    if (!this)
+        return nullptr;
     return Il2cpp::GetClassNamespace(this);
 }
 
@@ -699,16 +869,26 @@ std::vector<FieldInfo *> Il2CppClass::getFields(bool includeParents)
 
 MethodInfo *Il2CppClass::findMethod(const char *name, size_t idx)
 {
+    if (!this || !name)
+        return nullptr;
     std::vector<MethodInfo *> found{};
     for (auto m : this->getMethods())
     {
+        if (!m)
+            continue;
         const char *methodName = m->getName();
-        if (strstr(name, methodName) != nullptr)
+        if (methodName && strstr(name, methodName) != nullptr)
         {
             found.push_back(m);
         }
     }
 
+    // AUDIT: old code called found.back() on an EMPTY vector when nothing
+    // matched (UB -> crash) and returned found.at(idx) unchecked.
+    if (found.empty())
+    {
+        return nullptr;
+    }
     if (idx >= found.size())
     {
         return found.back();
@@ -744,27 +924,39 @@ bool Il2CppType::isPointer()
 
 bool Il2CppType::isPrimitive()
 {
+    const char *name = this->getName();
+    if (!name)
+        return false;
     static std::vector<const char *> CSPrimitive = {
         "System.Boolean", "System.Char",   "System.SByte", "System.Byte",   "System.Int16",  "System.UInt16",
         "System.Int32",   "System.UInt32", "System.Int64", "System.UInt64", "System.Single", "System.Double"};
     return std::find_if(CSPrimitive.begin(), CSPrimitive.end(),
-                        [this](const char *primitiveName)
-                        { return strcmp(this->getName(), primitiveName) == 0; }) != CSPrimitive.end();
+                        [name](const char *primitiveName) { return strcmp(name, primitiveName) == 0; }) !=
+           CSPrimitive.end();
 }
 
 bool Il2CppType::isValueType()
 {
-    return Il2cpp::GetClassIsValueType(this->getClass());
+    auto klass = this->getClass();
+    if (!klass)
+        return false;
+    return Il2cpp::GetClassIsValueType(klass);
 }
 
 bool Il2CppType::isEnum()
 {
-    return Il2cpp::GetClassIsEnum(this->getClass());
+    auto klass = this->getClass();
+    if (!klass)
+        return false;
+    return Il2cpp::GetClassIsEnum(klass);
 }
 
 bool Il2CppType::isList()
 {
-    return std::string(this->getName()).starts_with("System.Collections.Generic.List");
+    const char *name = this->getName();
+    if (!name)
+        return false;
+    return std::string(name).starts_with("System.Collections.Generic.List");
 }
 
 bool Il2CppType::isArray()
@@ -808,26 +1000,38 @@ Il2CppClass *Il2CppType::getClass()
 std::string Il2CppString::to_string()
 {
     auto chars = Il2cpp::GetChars(this);
+    if (!chars)
+        return "";
     std::u16string u16(reinterpret_cast<const char16_t *>(chars));
     return std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>{}.to_bytes(u16);
 }
 
 uint32_t _Il2CppArray::length()
 {
+    if (!this)
+        return 0;
     return Il2cpp::GetArrayLength(this);
 }
 Il2CppObject *Il2CppClass::New()
 {
+    if (!this)
+        return nullptr;
     return Il2cpp::NewObject(this);
 }
 
 Il2CppClass *MethodInfo::getClass()
 {
+    if (!this)
+        return nullptr;
     return Il2cpp::GetMethodClass(this);
 }
 
 extern uint64_t il2cpp_base;
 uintptr_t MethodInfo::getAbsAddress()
 {
+    // AUDIT: a null methodPointer (unresolved/abstract method) used to
+    // underflow to a huge address (0 - il2cpp_base). Return 0 instead.
+    if (!this || !methodPointer)
+        return 0;
     return (uintptr_t)methodPointer - il2cpp_base;
 }

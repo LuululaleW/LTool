@@ -34,6 +34,9 @@
 #include <unistd.h>
 
 bool xdl_util_starts_with(const char *str, const char *start) {
+  // AUDIT: callers pass filenames/paths that can be NULL (e.g. a dlpi_name
+  // that was never set). strlen/strcmp on NULL crashed.
+  if (NULL == str || NULL == start) return false;
   while (*str && *str == *start) {
     str++;
     start++;
@@ -43,6 +46,7 @@ bool xdl_util_starts_with(const char *str, const char *start) {
 }
 
 bool xdl_util_ends_with(const char *str, const char *ending) {
+  if (NULL == str || NULL == ending) return false;
   size_t str_len = strlen(str);
   size_t ending_len = strlen(ending);
 
@@ -52,6 +56,7 @@ bool xdl_util_ends_with(const char *str, const char *ending) {
 }
 
 size_t xdl_util_trim_ending(char *start) {
+  if (NULL == start) return 0;
   char *end = start + strlen(start);
   while (start < end && isspace((int)(*(end - 1)))) {
     end--;
