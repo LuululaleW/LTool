@@ -1,0 +1,111 @@
+# Build APK Libtool 1.0-dev (debug + release) di GitHub Actions.
+#
+# - ubuntu-latest, JDK 17 (AGP 8.0.0 butuh JDK 17), Android SDK +
+#   NDK 25.2.9519653 + CMake 3.22.1 (sesuai app/build.gradle).
+# - local.properties di repo menunjuk path Windows (sdk.dir=C:\Users\Nomo\...)
+#   dan TIDAK ikut push (ada di .gitignore) — workflow ini membuat ulang
+#   local.properties dari $ANDROID_HOME sebelum build.
+# - assembleDebug -> APK installable langsung (debug-signed).
+#   assembleRelease -> APK UNSIGNED (tidak ada signingConfig di
+#   app/build.gradle); perlu di-sign manual sebelum install.
+# - File biner TIDAK ada di repo (push GitHub hanya menerima file teks):
+#   * libfrida-gum.a (arm64-v8a + armeabi-v7a) diunduh dari Frida 16.2.1
+#     (frida-gum-devkit). Header frida-gum.h ADA di repo; .a 16.2.1
+#     terverifikasi menyediakan semua simbol yang dipakai kode (hanya 1
+#     simbol internal "decode" yang tidak ada, dan kode tidak memanggilnya).
+#   * Ikon launcher (.webp asli) diganti PNG yang dibuat CI lewat
+#     tools/make_icons.py (stdlib Python saja).
+#   * gradle-wrapper.jar tidak ada di repo — CI memakai Gradle 8.3 lewat
+#     gradle/actions/setup-gradle, jadi ./gradlew tidak dipakai di sini.
+# - Task Gradle sendToPhone/copyApk TIDAK dijalankan (butuh adb + HP).
+# - PERBAIKAN 30 Nov 2026: step "Set up Android SDK"
+#   (android-actions/setup-android@v3) DIHAPUS — action itu sudah usang dan
+#   run #1 (30 Nov 09:44 WIB) gagal tepat di step itu dalam 9 detik.
+#   Runner ubuntu-latest SUDAH membawa Android SDK terpasang
+#   ($ANDROID_HOME + cmdline-tools), jadi step itu tidak diperlukan;
+#   step sdkmanager di bawah memakai SDK bawaan runner langsung.
+
+name: Android APK
+
+on:
+  push:
+    branches: ["main", "master"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install NDK, CMake, platform & build-tools
+        # SDK sudah terpasang di runner (ANDROID_HOME); sdkmanager ada di
+        # PATH, dengan fallback ke cmdline-tools/latest kalau belum.
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/cmdline-tools" || true
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          fi
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-30" "build-tools;30.0.3" \
+            "ndk;25.2.9519653" "cmake;3.22.1"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/25.2.9519653" >> "$GITHUB_ENV"
+
+      - name: Write local.properties from ANDROID_HOME
+        # JANGAN commit local.properties berisi path lokal (Windows).
+        run: |
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+          cat local.properties
+
+      - name: Download Frida gum devkit 16.2.1 (libfrida-gum.a)
+        # Hanya .a yang diunduh; frida-gum.h sudah ada di repo.
+        run: |
+          set -e
+          mkdir -p app/src/main/jni/Frida/arm64-v8a app/src/main/jni/Frida/armeabi-v7a
+          tmp="$(mktemp -d)"
+          curl -sL -o "$tmp/arm64.tar.xz" "https://github.com/frida/frida/releases/download/16.2.1/frida-gum-devkit-16.2.1-android-arm64.tar.xz"
+          curl -sL -o "$tmp/arm.tar.xz" "https://github.com/frida/frida/releases/download/16.2.1/frida-gum-devkit-16.2.1-android-arm.tar.xz"
+          mkdir -p "$tmp/arm64" "$tmp/arm"
+          tar -xJf "$tmp/arm64.tar.xz" -C "$tmp/arm64"
+          tar -xJf "$tmp/arm.tar.xz" -C "$tmp/arm"
+          cp "$tmp/arm64/libfrida-gum.a" app/src/main/jni/Frida/arm64-v8a/
+          cp "$tmp/arm/libfrida-gum.a" app/src/main/jni/Frida/armeabi-v7a/
+          ls -lh app/src/main/jni/Frida/*/libfrida-gum.a
+
+      - name: Generate launcher icons
+        run: python3 tools/make_icons.py
+
+      - name: Set up Gradle 8.3
+        uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: "8.3"
+
+      - name: Build debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Build release APK (unsigned)
+        run: gradle assembleRelease --stacktrace
+
+      - name: Upload debug APK (installable)
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu_debug
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload release APK (unsigned — sign manual sebelum install)
+        uses: actions/upload-artifact@v4
+        with:
+          name: menu_release_unsigned
+          path: app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
