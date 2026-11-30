@@ -18,6 +18,12 @@
 #   * gradle-wrapper.jar tidak ada di repo — CI memakai Gradle 8.3 lewat
 #     gradle/actions/setup-gradle, jadi ./gradlew tidak dipakai di sini.
 # - Task Gradle sendToPhone/copyApk TIDAK dijalankan (butuh adb + HP).
+# - PERBAIKAN 30 Nov 2026: step "Set up Android SDK"
+#   (android-actions/setup-android@v3) DIHAPUS — action itu sudah usang dan
+#   run #1 (30 Nov 09:44 WIB) gagal tepat di step itu dalam 9 detik.
+#   Runner ubuntu-latest SUDAH membawa Android SDK terpasang
+#   ($ANDROID_HOME + cmdline-tools), jadi step itu tidak diperlukan;
+#   step sdkmanager di bawah memakai SDK bawaan runner langsung.
 
 name: Android APK
 
@@ -41,11 +47,16 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install NDK, CMake, platform & build-tools
+        # SDK sudah terpasang di runner (ANDROID_HOME); sdkmanager ada di
+        # PATH, dengan fallback ke cmdline-tools/latest kalau belum.
         run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/cmdline-tools" || true
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          fi
+          yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-30" "build-tools;30.0.3" \
             "ndk;25.2.9519653" "cmake;3.22.1"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/25.2.9519653" >> "$GITHUB_ENV"
