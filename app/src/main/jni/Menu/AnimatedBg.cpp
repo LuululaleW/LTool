@@ -865,9 +865,33 @@ ImVec4 BorderColor(float time, const ImVec4 &accent, float alpha)
     switch (g_config.border)
     {
     case BorderStyle::RGB: {
-        const float hue = std::fmod(time * 40.0f, 360.0f) / 360.0f;
+        // (fix round 3, warna — border RGB berputar spektrum PENUH:
+        // di screenshot HP 18:14 WIB border kuning-hijau (hue ~78)
+        // mengelilingi jendela ungu (aksen hue ~255) — delta hue
+        // ~177 derajat, komplementer nyaris sempurna, kontras 5,49:1
+        // sehingga justru paling mencolok. Melanggar aturan palet
+        // §14.1 (satu keluarga hue per preset). Border kini berputar
+        // HANYA +-40 derajat di sekitar hue aksen — tetap bergerak
+        // ("RGB") tapi tidak pernah keluar dari keluarga hue tema.
+        // S=0.50, V=1.0 dipilih terukur (bukan kira-kira): kontras
+        // border vs windowBg di semua 12 preset >= 3,03:1 di seluruh
+        // putaran (Royal Violet 3,03; Cyber Plexus 3,03; Clean 3,08;
+        // sisanya 3,60-11,53) — memenuhi target border §14.3, lebih
+        // baik dari RGB lama (terendah 1,81:1). Aksen putih (S=0,
+        // Clean Minimalist) tidak berubah oleh drift hue — border
+        // tetap putih, sesuai tema.)
+        float ah = 0.0f, as = 0.0f, av = 0.0f;
+        ImGui::ColorConvertRGBtoHSV(accent.x, accent.y, accent.z, ah, as, av);
+        (void)as;
+        (void)av;
+        const float drift = std::sin(time * 0.5f) * (40.0f / 360.0f);
+        float hue = ah + drift;
+        if (hue < 0.0f)
+            hue += 1.0f;
+        if (hue >= 1.0f)
+            hue -= 1.0f;
         float r = 0.0f, g = 0.0f, b = 0.0f;
-        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.62f, 0.88f, r, g, b); // §14: was S=0.85, V=1.0 — the RGB border cycled full-neon (cyan flash in HP screenshot 2)
+        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.50f, 1.0f, r, g, b);
         out = ImVec4(r, g, b, alpha);
         break;
     }
@@ -883,10 +907,23 @@ ImVec4 BorderColor(float time, const ImVec4 &accent, float alpha)
         break;
     }
     case BorderStyle::Gradient: {
-        // Slow hue drift standing in for the rotating sweep gradient.
-        const float hue = std::fmod(time * 15.0f, 360.0f) / 360.0f;
+        // (fix round 3, warna — sama seperti RGB di atas: drift hue
+        // penuh 15 derajat/detik keluar dari keluarga hue tema. Kini
+        // drift lambat +-25 derajat di sekitar hue aksen, S=0.50,
+        // V=1.0 — kontras vs windowBg >= 3,03:1 di semua preset,
+        // karena rentang drift lebih sempit dari RGB.)
+        float ah = 0.0f, as = 0.0f, av = 0.0f;
+        ImGui::ColorConvertRGBtoHSV(accent.x, accent.y, accent.z, ah, as, av);
+        (void)as;
+        (void)av;
+        const float drift = std::sin(time * 0.25f) * (25.0f / 360.0f);
+        float hue = ah + drift;
+        if (hue < 0.0f)
+            hue += 1.0f;
+        if (hue >= 1.0f)
+            hue -= 1.0f;
         float r = 0.0f, g = 0.0f, b = 0.0f;
-        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.62f, 0.88f, r, g, b); // §14: was S=0.85, V=1.0 (same reason as RGB)
+        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.50f, 1.0f, r, g, b);
         out = ImVec4(r, g, b, alpha);
         break;
     }

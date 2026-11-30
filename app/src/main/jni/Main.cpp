@@ -511,6 +511,14 @@ ImGuiStyle initialStyle;
 
 const char *title = OBFUSCATE("Libtool 1.0-dev");
 
+// P0-1 (fix round 3): `needClear` didefinisikan di Menu/ImGui.cpp
+// (global, bukan static) — false bila menu jalan sebagai hook EGL ke
+// game, true bila di surface sendiri. Dipakai di draw_thread untuk
+// mencerminkan gate full-screen draw di ImGui.cpp (demo && needClear):
+// background di dalam jendela hanya digambar bila full-screen draw
+// tidak jalan, supaya AnimatedBg tidak digambar dua kali per frame.
+extern bool needClear;
+
 void draw_thread()
 {
     static ImVec2 lastSize = ImVec2(0, 0);
@@ -597,6 +605,65 @@ void draw_thread()
     {
         ImGui::PopStyleVar();
     }
+    // P0-1 (fix round 3, uji HP 30 Nov 18:14 WIB): animasi background
+    // tema DI DALAM jendela menu pada mode inject. Gate WS7 di
+    // Menu/ImGui.cpp hanya menggambar AnimatedBg full-screen di mode
+    // demo; di mode inject jendela selama ini hanya flat WindowBg
+    // (screenshot 1000785080_0_twvu.jpg / 1000785079_1_zxyz.jpg:
+    // game terlihat di luar jendela, tapi di dalamnya flat Royal
+    // Violet). Di sini AnimatedBg digambar ke window draw list, tepat
+    // setelah Begin: berada DI ATAS WindowBg flat (digambar ImGui
+    // saat Begin) tapi DI BAWAH semua konten (sidebar, tab, teks —
+    // semuanya digambar sesudah blok ini). Rect dipotong ke area
+    // konten jendela: di bawah title bar (title bar digambar ImGui
+    // saat Begin — menggambar di atasnya akan menutupi judul/tombol)
+    // dan 1x WindowRounding di atas tepi bawah (sudut bawah jendela
+    // membulat 8px — rect persegi yang sampai ke tepi bawah akan
+    // mencuat ~2px keluar siluet jendela di sudut; strip flat 8px di
+    // bawah itu harga supaya TIDAK ADA yang bocor ke luar jendela).
+    // PushClipRect TANPA intersect (false): clip ImGui yang sedang
+    // aktif saat blok ini jalan adalah content clip (menyusut ~6px di
+    // kiri/kanan dari rect jendela) — meng-intersect dengannya akan
+    // menyisakan strip flat di kedua sisi, bukan full-bleed. Clip di
+    // sini adalah rect jendela sendiri (dihitung dari GetWindowPos /
+    // GetWindowSize, dijaga guard bgMax > bgMin + clamp titleH /
+    // rounding di bawah), jadi aurora/petir yang meluber tetap
+    // tertahan DI DALAM jendela tanpa perlu intersect. PopClipRect
+    // mengembalikan clip persis seperti sebelum blok (clip-neutral —
+    // border di bawah tidak terpengaruh).
+    // Hanya bila full-screen draw di ImGui.cpp TIDAK jalan, yaitu
+    // !(demo && needClear): menggambar dua kali per frame dengan
+    // rect berbeda akan me-reseed partikel tiap frame (Draw me-reseed
+    // bila ukuran rect berubah) dan animasi tidak pernah bergerak.
+    // Opasitas dari config (bgAlpha, 30..100): gradien Draw() memakai
+    // alpha itu — bila user menurunkannya, WindowBg flat ikut terlihat
+    // menembus, konten tetap terbaca. Border digambar sesudah blok
+    // ini, jadi tetap di atas background.
+    if (!collapsed && !(Demo::IsDemoMode() && needClear))
+    {
+        ImDrawList *winDraw = ImGui::GetWindowDrawList();
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const ImVec2 ws = ImGui::GetWindowSize();
+        // Tinggi title bar == GetFrameHeight() (imgui_internal.h:
+        // TitleBarHeight() = CalcFontSize() + FramePadding.y * 2).
+        // Clamp keduanya: nilai negatif (style korup) akan menarik
+        // rect keluar dari jendela — title bar atau tepi bawah.
+        const float titleH = ImGui::GetFrameHeight() > 0.0f ? ImGui::GetFrameHeight() : 0.0f;
+        const float rounding =
+            ImGui::GetStyle().WindowRounding > 0.0f ? ImGui::GetStyle().WindowRounding : 0.0f;
+        const ImVec2 bgMin(wp.x, wp.y + titleH);
+        const ImVec2 bgMax(wp.x + ws.x, wp.y + ws.y - rounding);
+        if (bgMax.x > bgMin.x && bgMax.y > bgMin.y)
+        {
+            ImGuiIO &io = ImGui::GetIO();
+            const ImVec4 accent = ImGui::GetStyle().Colors[ImGuiCol_PlotLines];
+            const ImVec2 pointer =
+                io.MouseDown[0] ? io.MousePos : ImVec2(-1.0f, -1.0f);
+            winDraw->PushClipRect(bgMin, bgMax, false);
+            AnimatedBg::Draw(winDraw, bgMin, bgMax, accent, io.DeltaTime, pointer);
+            winDraw->PopClipRect();
+        }
+    }
     // BUG 3 (uji HP 30 Nov 14:09 WIB: border jendela tidak kelihatan):
     // explicit window border through the window draw list, same colour
     // ImGui.cpp writes per frame into ImGuiCol_Border (so RGB / Pulse /
@@ -661,7 +728,7 @@ void draw_thread()
         if (ImGui::SmallButton("?"))
             showDemoHelp = true;
         ImGui::SameLine();
-        ImGui::TextWrapped("DEMO MODE — data contoh, bukan dari game · Patch/Call dinonaktifkan");
+        ImGui::TextWrapped("DEMO MODE - data contoh, bukan dari game. Patch/Call dinonaktifkan");
         ImGui::EndChild();
         ImGui::PopStyleColor(2);
         if (showDemoHelp)
@@ -705,8 +772,6 @@ void draw_thread()
     // dari tab Tools — ConfigSet tetap sama seperti sebelumnya).
     {
         ImGui::Text("LIBTOOL");
-        ImGui::SameLine();
-        ImGui::TextDisabled("1.0-dev");
         const float fsW = ImGui::CalcTextSize("Fullscreen").x + ImGui::GetStyle().FramePadding.x * 2.0f +
                           ImGui::GetTextLineHeight() + ImGui::GetStyle().ItemSpacing.x;
         ImGui::SameLine(ImGui::GetWindowWidth() - fsW - ImGui::GetStyle().WindowPadding.x);
@@ -790,7 +855,7 @@ void draw_thread()
                 }
                 if (!sortedHooker.empty())
                 {
-                    if (ImGui::Button("Quick Restore"))
+                    if (ImGui::Button("Quick Untrace"))
                     {
                         ImGui::OpenPopup("QuickRestorePopup");
                     }
@@ -862,7 +927,7 @@ void draw_thread()
         {
             Layout::SectionHeader("Dumper");
             if (Demo::IsDemoMode())
-                ImGui::Text("Demo mode — dump butuh game sungguhan.");
+                ImGui::Text("Demo mode - dump butuh game sungguhan.");
             else
                 Tool::Dumper();
         }
@@ -883,19 +948,17 @@ void draw_thread()
         {
             Layout::SectionHeader("Speed");
             if (Demo::IsDemoMode())
-                ImGui::Text("Mode demo — Speed butuh game sungguhan.");
+                ImGui::Text("Mode demo - Speed butuh game sungguhan.");
             else
                 Tracer::DrawSpeedPanel();
         }
         if (g_activeTab == kTabAnalisis)
         {
             Layout::SectionHeader("Analisis");
-            // (SWEEP-E20): panel Speed tetap bisa dijangkau dari sini
-            // (sub-tab "Speed" di bawah), dan kini juga punya item
-            // sidebar sendiri.
-            ImGui::TextDisabled("Panel Speed (Time.timeScale) ada di sub-tab \"Speed\" di bawah.");
+            // (D5, fix round 3): sub-tab "Speed" di Analisis dihapus —
+            // panel Speed hanya di sidebar (satu tempat).
             if (Demo::IsDemoMode())
-                ImGui::Text("Mode demo — Strings / Inspector / Backups / Object Scanner / "
+                ImGui::TextWrapped("Mode demo - Strings / Inspector / Backups / Object Scanner / "
                             "Tracer / Speed butuh game sungguhan.");
             else
                 AnalysisBridge::DrawArtifexPanel();
@@ -929,7 +992,7 @@ void draw_thread()
                                   f.offsetHex.c_str(), f.resolvedKind.c_str(), f.patchValue.c_str(),
                                   f.libName.c_str(), f.hexBytes.c_str(), f.originalHexBytes.c_str());
             ImGui::TextWrapped("Patch dikumpulkan dari tab Patcher (\"Add to Mod Menu\"). "
-                               "Tidak ada pilihan centang — semua patch masuk ke hasil generate.");
+                               "Tidak ada pilihan centang - semua patch masuk ke hasil generate.");
             const char *targets[] = {"Tool ini (tool.*)", "Game Guardian (gg.*)"};
             ImGui::Combo("Target script Lua", &luaTarget, targets, 2);
             auto luaTgt = luaTarget == 1 ? ModMenuGenerator::LuaTarget::GameGuardian
@@ -940,14 +1003,14 @@ void draw_thread()
                 // fitur — status di bawah sudah menangani string kosong.
                 previewText = ModMenuGenerator::GenerateMainCpp(projectName);
                 lastGen = 1;
-                statusText = previewText.empty() ? "Belum ada fitur — tambah dulu dari tab Tools." : "main.cpp siap.";
+                statusText = previewText.empty() ? "Belum ada fitur - tambah dulu dari tab Tools." : "main.cpp siap.";
             }
             ImGui::SameLine();
             if (ImGui::Button("Generate Lua Script"))
             {
-                previewText = LuaRunner::GenerateScriptFromPatches(projectName, luaTgt);
+                previewText = ModMenuGenerator::GenerateLuaScript(projectName, luaTgt);
                 lastGen = 2;
-                statusText = previewText.empty() ? "Belum ada fitur — tambah dulu dari tab Tools." : "Script Lua siap.";
+                statusText = previewText.empty() ? "Belum ada fitur - tambah dulu dari tab Tools." : "Script Lua siap.";
             }
             if (!previewText.empty())
             {
@@ -966,7 +1029,7 @@ void draw_thread()
                 if (ImGui::Button("Copy"))
                 {
                     ImGui::SetClipboardText(previewText.c_str());
-                    statusText = "Copy diminta via clipboard sistem — belum terverifikasi di HP "
+                    statusText = "Copy diminta via clipboard sistem - belum terverifikasi di HP "
                                  "(backend Android menandai clipboard belum diimplementasi).";
                 }
                 ImGui::SameLine();
@@ -986,7 +1049,7 @@ void draw_thread()
                     // (SWEEP-G3): teruskan target Lua yang dipilih di
                     // combo di atas — dulu selalu target Tool.
                     statusText = ModMenuGenerator::ExportGenerated(projectName, cpp, lua, luaTgt)
-                        ? ("Tersimpan:\n" + cpp + "\n" + lua) : "Export gagal — belum ada fitur?";
+                        ? ("Tersimpan:\n" + cpp + "\n" + lua) : "Export gagal - belum ada fitur?";
                 }
             }
             if (ImGui::Button("Clear features"))
@@ -997,7 +1060,7 @@ void draw_thread()
                 // dengan status sukses.
                 ModMenuGenerator::Clear();
                 previewText.clear();
-                statusText = "Daftar fitur dikosongkan — preview & hasil generate ikut dibersihkan.";
+                statusText = "Daftar fitur dikosongkan - preview & hasil generate ikut dibersihkan.";
                 lastGen = 0;
             }
             if (!statusText.empty())
@@ -1036,13 +1099,13 @@ void draw_thread()
             // (SWEEP-G19): sebut SEMUA fungsi binding tool.* yang
             // terdaftar (LuaRunner.cpp RegisterToolTable) — dulu hanya
             // patchReturnTrue yang disebut.
-            ImGui::Text("Lua 5.4.7 — tool.log / findClass / getMethods / call / patchReturnTrue / "
+            ImGui::TextWrapped("Lua 5.4.7 - tool.log / findClass / getMethods / call / patchReturnTrue / "
                         "patchReturnFalse / patchReturnInt / patchReturnFloat / patchReturnNull / "
                         "patchSkip / restorePatch");
             if (scriptTruncated)
             {
                 ImGui::TextWrapped("Script TERPOTONG di editor: file %zu byte, hanya %zu byte pertama "
-                                   "yang dimuat. Jangan Save/Run sebelum memeriksa — Save/Run menimpa "
+                                   "yang dimuat. Jangan Save/Run sebelum memeriksa - Save/Run menimpa "
                                    "file dengan versi terpotong (tekan Save/Run 2x untuk tetap lanjut).",
                                    scriptFullSize, sizeof(scriptBuf) - 1);
             }
@@ -1060,7 +1123,7 @@ void draw_thread()
                 if (scriptTruncated && !saveTruncatedConfirm)
                 {
                     saveTruncatedConfirm = true;
-                    LuaRunner::Log("Run ditahan: script terpotong di editor (lihat peringatan di atas) — "
+                    LuaRunner::Log("Run ditahan: script terpotong di editor (lihat peringatan di atas) - "
                                    "tekan Run lagi untuk tetap menjalankan versi terpotong.");
                 }
                 else
@@ -1077,7 +1140,7 @@ void draw_thread()
                 if (scriptTruncated && !saveTruncatedConfirm)
                 {
                     saveTruncatedConfirm = true;
-                    LuaRunner::Log("Save ditahan: script terpotong di editor (lihat peringatan di atas) — "
+                    LuaRunner::Log("Save ditahan: script terpotong di editor (lihat peringatan di atas) - "
                                    "tekan Save lagi untuk menimpa file dengan versi terpotong.");
                 }
                 else
@@ -1111,7 +1174,7 @@ void draw_thread()
                 luaPickerUnavailable = !LuaScriptPickerViaJava();
             }
             if (luaPickerUnavailable)
-                ImGui::TextDisabled("Picker hanya tersedia saat aplikasi Libtool berjalan sendiri.");
+                ImGui::TextWrapped("Picker hanya tersedia saat aplikasi Libtool berjalan sendiri.");
             ImGui::SameLine();
             if (ImGui::Button("Run file"))
             {
@@ -1150,47 +1213,9 @@ void draw_thread()
                 }
             }
             // --- Panel "Generate Script dari Patch Tools" (§9.3b) ---
-            ImGui::SeparatorText("Generate Script dari Patch Tools");
-            ImGui::Text("Patch: %zu (otomatis dari tab Tools)", ModMenuGenerator::Features().size());
-            static int genTarget = 0;
-            const char *genTargets[] = {"Tool ini (tool.*)", "Game Guardian (gg.*)"};
-            ImGui::Combo("Target", &genTarget, genTargets, 2);
-            // (SWEEP-G18): nama project tidak lagi hardcode "ModMenu" —
-            // pakai nama yang sama dengan tab Generator (default
-            // MyModMenu, bisa diubah di sini).
-            static char luaProjectName[64] = "MyModMenu";
-            ImGui::InputText("Project name", luaProjectName, sizeof(luaProjectName));
-            static std::string genPreview, genStatus;
-            auto genTgt = genTarget == 1 ? ModMenuGenerator::LuaTarget::GameGuardian
-                                         : ModMenuGenerator::LuaTarget::Tool;
-            if (ImGui::Button("Generate Lua Script"))
-            {
-                genPreview = LuaRunner::GenerateScriptFromPatches(luaProjectName, genTgt);
-                genStatus = genPreview.empty() ? "Belum ada fitur." : "Siap.";
-            }
-            if (!genPreview.empty())
-            {
-                ImGui::InputTextMultiline("##luaGenPreview", genPreview.data(), genPreview.size() + 1,
-                                          ImVec2(-1, 200), ImGuiInputTextFlags_ReadOnly);
-                // (SWEEP-G4, keputusan clipboard satu jalur): sama
-                // seperti Copy di tab Generator — SetClipboardText +
-                // umpan balik jujur (belum terverifikasi di HP).
-                if (ImGui::Button("Copy##luaGen"))
-                {
-                    ImGui::SetClipboardText(genPreview.c_str());
-                    genStatus = "Copy diminta via clipboard sistem — belum terverifikasi di HP "
-                                "(backend Android menandai clipboard belum diimplementasi).";
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Export##luaGen"))
-                {
-                    std::string out;
-                    genStatus = LuaRunner::SaveGeneratedScript(luaProjectName, out, genTgt)
-                        ? ("Tersimpan: " + out) : "Export gagal.";
-                }
-            }
-            if (!genStatus.empty())
-                ImGui::TextWrapped("%s", genStatus.c_str());
+            // (D4, fix round 3): panel generate di tab Lua dihapus — satu
+            // rumah generate adalah tab Generator (satu nama project).
+            ImGui::TextWrapped("Generate script dari patch ada di tab Generator (sidebar) - satu tempat, satu nama project.");
             } // else (mode normal)
         }
         if (g_activeTab == kTabAiAgent)
@@ -1249,7 +1274,7 @@ void draw_thread()
             }
             if (confirmReinstall)
             {
-                ImGui::TextWrapped("Re-install mengunduh ulang opencode (~270 MB) — tekan tombol "
+                ImGui::TextWrapped("Re-install mengunduh ulang opencode (~270 MB) - tekan tombol "
                                    "Re-install sekali lagi untuk lanjut.");
                 ImGui::SameLine();
                 if (ImGui::SmallButton("Batal"))
@@ -1259,6 +1284,7 @@ void draw_thread()
                 std::string instStatus = Demo::GetOpencodeInstallStatus();
                 if (!instStatus.empty())
                     ImGui::TextWrapped("Installer: %s", instStatus.c_str());
+                // (P0-4, 30 Nov 18:18 WIB): di mode inject tombol
                 if (installUnavailable)
                     ImGui::TextWrapped("Install dari menu ini hanya bisa saat aplikasi Libtool "
                                        "berjalan sendiri (standalone). Di mode inject, unduh dulu "
@@ -1283,17 +1309,17 @@ void draw_thread()
                                     p.models.size(), p.models.size() == 1 ? "" : "s");
                 // Key ter-mask: hanya 4 karakter terakhir, dibaca
                 // in-memory dari Java (tidak pernah ditulis ke file/log).
+                // Mask memakai '*' ASCII (bukan bullet): font menu tidak
+                // punya glyph bullet sehingga tampil sebagai '?'.
                 std::string keyTail;
                 bool hasKey = AiAgent::HasProviderApiKeyInJava(p.name);
                 if (hasKey)
                 {
                     std::string k = AiAgent::GetProviderApiKeyFromJava(p.name);
-                    keyTail = k.size() > 4 ? "••••" + k.substr(k.size() - 4) : "••••";
+                    keyTail = k.size() > 4 ? "****" + k.substr(k.size() - 4) : "****";
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("key: %s", hasKey ? keyTail.c_str() : "not set");
-                ImGui::SameLine();
-                ImGui::TextDisabled("%s", p.baseUrl.c_str());
                 ImGui::SameLine();
                 if (pendingDelete == p.name)
                 {
@@ -1314,6 +1340,12 @@ void draw_thread()
                 {
                     pendingDelete = p.name;
                 }
+                // (fix round 3, layout): base URL di baris sendiri dan
+                // wrap — dulu satu baris dengan nama + key + tombol
+                // Delete, URL panjang meluber/terpotong di tepi kanan.
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyle().Colors[ImGuiCol_TextDisabled]);
+                ImGui::TextWrapped("%s", p.baseUrl.c_str());
+                ImGui::PopStyleColor();
                 ImGui::PopID();
             }
             if (cfg.providers.empty())
@@ -1338,10 +1370,10 @@ void draw_thread()
                 const char *dlgTypes[] = {"OpenAI-compatible", "Anthropic"};
                 ImGui::Combo("Type", &dlgType, dlgTypes, 2);
                 ImGui::InputText("Base URL", dlgBaseUrl, sizeof(dlgBaseUrl));
-                ImGui::TextDisabled("Contoh: https://api.openai.com (tanpa /v1 — ditambah otomatis; "
+                ImGui::TextWrapped("Contoh: https://api.openai.com (tanpa /v1 - ditambah otomatis; "
                                     "akhiran /v1/models atau /chat/completions dibersihkan saat Save).");
                 ImGui::InputText("API key", dlgApiKey, sizeof(dlgApiKey), ImGuiInputTextFlags_Password);
-                ImGui::TextDisabled("Optional for local servers. Disimpan di SharedPreferences, bukan di file.");
+                ImGui::TextWrapped("Optional for local servers. Disimpan di SharedPreferences, bukan di file.");
                 ImGui::SeparatorText("Models");
                 if (ImGui::Button("Fetch from endpoint"))
                 {
@@ -1380,7 +1412,7 @@ void draw_thread()
                     ImGui::PopID();
                 }
                 if (dlgModels.empty())
-                    ImGui::TextDisabled("No models yet — fetch from endpoint or add an id manually.");
+                    ImGui::TextWrapped("No models yet - fetch from endpoint or add an id manually.");
                 if (!dlgError.empty())
                     ImGui::TextWrapped("Error: %s", dlgError.c_str());
                 if (ImGui::Button("Save"))
@@ -1393,17 +1425,17 @@ void draw_thread()
                         // (SWEEP-A9): nama dipakai sebagai prefix
                         // "<provider>/<model>" (RunHeadless split di '/'
                         // pertama) — '/' atau spasi merusaknya.
-                        dlgError = "Name tidak boleh berisi '/' atau spasi — dipakai sebagai prefix "
+                        dlgError = "Name tidak boleh berisi '/' atau spasi - dipakai sebagai prefix "
                                    "\"<provider>/<model>\".";
                     else if (AiAgent::FindProvider(cfg, name) != nullptr)
-                        dlgError = "Provider '" + name + "' sudah ada — pakai nama lain.";
+                        dlgError = "Provider '" + name + "' sudah ada - pakai nama lain.";
                     else if (url.empty())
                         dlgError = "Base URL tidak boleh kosong.";
                     else if (dlgModels.empty())
                         // (SWEEP-A9): provider tanpa model tersimpan
                         // tanpa peringatan sebelumnya — tolak dengan pesan
                         // jelas (Fetch dari endpoint atau isi manual).
-                        dlgError = "Provider tanpa model — Fetch from endpoint atau tambah 1 model dulu.";
+                        dlgError = "Provider tanpa model - Fetch from endpoint atau tambah 1 model dulu.";
                     else
                     {
                         // (SWEEP-A9): bersihkan akhiran yang merusak
@@ -1498,7 +1530,11 @@ void draw_thread()
                 // kosong; model yang dipakai terlihat di "Model (ketik)".
                 if (selectedModel >= (int)models.size())
                     selectedModel = 0;
-                if (ImGui::Combo("Model", &selectedModel, labels.data(), (int)labels.size()))
+                // (fix round 3, layout): label DI ATAS field, bukan
+                // di kanan — dulu label "Model" duduk di ujung kanan
+                // sementara semua teks lain rata kiri (screenshot HP).
+                ImGui::Text("Model");
+                if (ImGui::Combo("##Model", &selectedModel, labels.data(), (int)labels.size()))
                 {
                     cfg.model = models[selectedModel].id;
                     strncpy(modelBuf, cfg.model.c_str(), sizeof(modelBuf) - 1);
@@ -1507,12 +1543,16 @@ void draw_thread()
             }
             else
             {
-                ImGui::TextDisabled("No models yet — press Discover Models.");
+                ImGui::TextDisabled("No models yet - press Discover Models.");
             }
             // (AUDIT-OPENCODE P2-9, 30 Nov 16:34 WIB): jangan SaveConfig
             // per keystroke — simpan saat Enter ditekan atau saat field
             // kehilangan fokus setelah diedit (blur).
-            if (ImGui::InputText("Model (ketik)", modelBuf, sizeof(modelBuf),
+            // (fix round 3, layout): label DI ATAS field — dulu
+            // "Model (ketik)" duduk di ujung kanan (screenshot HP
+            // 18:14 WIB) sementara semua teks lain rata kiri.
+            ImGui::Text("Model (ketik)");
+            if (ImGui::InputText("##ModelKetik", modelBuf, sizeof(modelBuf),
                                  ImGuiInputTextFlags_EnterReturnsTrue) ||
                 ImGui::IsItemDeactivatedAfterEdit())
             {
@@ -1526,7 +1566,7 @@ void draw_thread()
                         selectedModel = (int)i;
                 AiAgent::SaveConfig(cfg);
             }
-            ImGui::TextDisabled("Pilih dari Discover Models, atau ketik id model langsung (mis. HideAi/llama3.1).");
+            ImGui::TextWrapped("Pilih dari Discover Models, atau ketik id model langsung (mis. HideAi/llama3.1).");
             ImGui::Separator();
             // Thinking (REDESIGN §9.2): Off / Low / Medium / High, default Medium.
             const char *thinkingLevels[] = {"Off", "Low", "Medium", "High"};
@@ -1534,12 +1574,16 @@ void draw_thread()
             for (int i = 0; i < 4; i++)
                 if (cfg.thinking == thinkingLevels[i])
                     thinkingIdx = i;
-            if (ImGui::Combo("Thinking", &thinkingIdx, thinkingLevels, 4))
+            // (fix round 3, layout): label DI ATAS field (sama
+            // seperti "Model" di atas — label combo di kanan membuat
+            // kolom label tidak konsisten).
+            ImGui::Text("Thinking");
+            if (ImGui::Combo("##Thinking", &thinkingIdx, thinkingLevels, 4))
             {
                 cfg.thinking = thinkingLevels[thinkingIdx];
                 AiAgent::SaveConfig(cfg);
             }
-            ImGui::TextDisabled("Reasoning effort — diteruskan sebagai --variant ke `opencode run` (Off = tanpa flag).");
+            ImGui::TextWrapped("Reasoning effort - diteruskan sebagai --variant ke `opencode run` (Off = tanpa flag).");
             ImGui::Separator();
             ImGui::Text("AGENTS.md (opencode reads this automatically)");
             ImGui::TextWrapped("File: %s", AiAgent::AgentsMdDisplayPath().c_str());
@@ -1551,7 +1595,7 @@ void draw_thread()
                 agentsPickerUnavailable = !AiAgent::PickAgentsMdViaJava();
             }
             if (agentsPickerUnavailable)
-                ImGui::TextDisabled("Picker hanya tersedia saat aplikasi Libtool berjalan sendiri.");
+                ImGui::TextWrapped("Picker hanya tersedia saat aplikasi Libtool berjalan sendiri.");
             ImGui::Separator();
             // (Collapse "Custom / Bebas" DIHAPUS 30 Nov 12:xx WIB —
             // chat custom langsung + binary lokal dibatalkan oleh
@@ -1578,9 +1622,9 @@ void draw_thread()
             if (ImGui::Button("Run agent"))
             {
                 if (taskBuf[0] == '\0')
-                    aiRunError = "Isi task dulu — agent tidak dijalankan dengan task kosong.";
+                    aiRunError = "Isi task dulu - agent tidak dijalankan dengan task kosong.";
                 else if (cfg.model.empty())
-                    aiRunError = "Pilih model dulu — Discover Models atau ketik id model di atas.";
+                    aiRunError = "Pilih model dulu - Discover Models atau ketik id model di atas.";
                 else
                 {
                     aiRunError.clear();
@@ -1630,7 +1674,7 @@ void draw_thread()
                 {
                     std::lock_guard<std::mutex> lock(aiMtx);
                     ImGui::SetClipboardText(aiResult.c_str());
-                    aiCopyStatus = "Copy diminta via clipboard sistem — belum terverifikasi di HP "
+                    aiCopyStatus = "Copy diminta via clipboard sistem - belum terverifikasi di HP "
                                    "(backend Android menandai clipboard belum diimplementasi).";
                 }
                 if (!aiCopyStatus.empty())
@@ -1643,12 +1687,33 @@ void draw_thread()
                 ImGui::EndChild();
             }
             } // else (mode normal)
+            // (fix round 3, layout — polish kecil): bantalan bawah
+            // (sama seperti ujung tab Settings, MAIN-10).
+            ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
         }
         if (g_activeTab == kTabSettings)
         {
             Layout::SectionHeader("Display");
+            // (fix round 3, layout): satu kolom label tetap untuk semua
+            // combo Settings — dulu lebar preview = avail - lebar label
+            // masing-masing, jadi label "UI Scale" / "Theme" / "Style
+            // background" / ... mulai di x berbeda-beda (screenshot HP
+            // 18:14 WIB). Lebar preview disamakan dari label terpanjang
+            // ("Style background" / "Warna background"), jadi semua
+            // label mulai di x yang sama. Dihitung tiap frame (lebar
+            // konten bisa berubah saat resize). Combo Custom di bawah
+            // TIDAK memakai lebar ini — labelnya jauh lebih panjang dan
+            // akan terpotong; combo itu memakai label-di-atas (lihat
+            // patch MAIN-9).
+            const float settingsComboLabelW =
+                std::max(ImGui::CalcTextSize("Style background").x,
+                         ImGui::CalcTextSize("Warna background").x) +
+                ImGui::GetStyle().ItemSpacing.x;
+            const float settingsComboW =
+                std::max(60.0f, ImGui::GetContentRegionAvail().x - settingsComboLabelW);
             // ImGui::SliderFloat("Scale##Global", &font->Scale, .1f, 2.0f, "%.2f");
             auto preview = possibleScale[selectedScale];
+            ImGui::SetNextItemWidth(settingsComboW);
             if (ImGui::BeginCombo("UI Scale##Global", preview))
             {
                 for (int i = 0; i < possibleScale.size(); i++)
@@ -1676,6 +1741,7 @@ void draw_thread()
             // never trust the stored value.
             if (selectedTheme < 0 || selectedTheme >= (int)Theme::Preset::Count)
                 selectedTheme = 0;
+            ImGui::SetNextItemWidth(settingsComboW);
             if (ImGui::BeginCombo("Theme##Global", Theme::kPresetNames[selectedTheme]))
             {
                 for (int i = 0; i < (int)Theme::Preset::Count; i++)
@@ -1703,20 +1769,21 @@ void draw_thread()
             // ---- Background & Warna (REDESIGN §10) — collapse, tertutup default ----
             if (ImGui::CollapsingHeader("Background & Warna"))
             {
-                // (SWEEP-A6): JUJUR — di dalam game (mode inject) animasi
-                // background TIDAK digambar (gate di Menu/ImGui.cpp:
-                // AnimatedBg::Draw hanya bila Demo::IsDemoMode()), jadi
-                // kontrol di seksi ini tidak mengubah apa pun yang
-                // terlihat di game. Hanya "Border jendela" yang
-                // berpengaruh di kedua mode. Jangan ubah perilaku render
-                // di sini (jatah WS7/follow-up) — hanya teksnya.
-                ImGui::TextWrapped("Di dalam game (mode inject), animasi background tidak digambar — "
-                                   "kontrol di seksi ini hanya terlihat di mode demo / aplikasi sendiri. "
-                                   "Hanya \"Border jendela\" yang berpengaruh di dalam game.");
+                // (P0-1 fix round 3): animasi background kini digambar
+                // DI DALAM jendela menu juga di mode inject (Main.cpp
+                // draw_thread, terpotong di dalam rect jendela — game
+                // di luar jendela tetap terlihat). Di mode demo /
+                // aplikasi sendiri background tetap full-screen.
+                // Dulu (SWEEP-A6) teks ini bilang animasi tidak digambar
+                // di dalam game — sudah tidak berlaku lagi.
+                ImGui::TextWrapped("Animasi background tampil di dalam jendela menu, juga di dalam game "
+                                   "(mode inject). Di luar jendela game tetap terlihat; di mode demo / "
+                                   "aplikasi sendiri background tampil full-screen.");
                 if (ImGui::Checkbox("Animasi background", &AnimatedBg::g_config.enabled))
                     ConfigSet("bgEnabled", AnimatedBg::g_config.enabled);
 
                 int bgStyleSel = (int)AnimatedBg::g_config.style;
+                ImGui::SetNextItemWidth(settingsComboW);
                 if (ImGui::Combo("Style background", &bgStyleSel, AnimatedBg::kStyleNames, (int)AnimatedBg::Style::Count))
                 {
                     AnimatedBg::g_config.style = (AnimatedBg::Style)bgStyleSel;
@@ -1724,40 +1791,54 @@ void draw_thread()
                     ConfigSet("bgStyle", bgStyleSel);
                 }
                 int bgColorSel = (int)AnimatedBg::g_config.colorMode;
+                ImGui::SetNextItemWidth(settingsComboW);
                 if (ImGui::Combo("Warna background", &bgColorSel, AnimatedBg::kColorModeNames, (int)AnimatedBg::ColorMode::Count))
                 {
                     AnimatedBg::g_config.colorMode = (AnimatedBg::ColorMode)bgColorSel;
                     ConfigSet("bgColorMode", bgColorSel);
                 }
                 int bgBorderSel = (int)AnimatedBg::g_config.border;
+                ImGui::SetNextItemWidth(settingsComboW);
                 if (ImGui::Combo("Border jendela", &bgBorderSel, AnimatedBg::kBorderStyleNames, (int)AnimatedBg::BorderStyle::Count))
                 {
                     AnimatedBg::g_config.border = (AnimatedBg::BorderStyle)bgBorderSel;
                     ConfigSet("bgBorderStyle", bgBorderSel);
                 }
+                // (fix round 3, layout): satu kolom label + satu kolom
+                // nilai tetap untuk keempat slider — dulu lebar slider =
+                // avail - lebar label masing-masing, jadi label mulai di
+                // x berbeda-beda dan nilai tertulis di tengah slider
+                // menimpa grab (screenshot HP 18:14 WIB). Lebar kolom
+                // dihitung sekali dari label + nilai terlebar.
+                const float bgLabelW = ImGui::CalcTextSize("Kecepatan (1=pelan, 10=cepat)").x;
+                const float bgValueW = ImGui::CalcTextSize("100 / 100").x;
                 int bgSpeed = AnimatedBg::g_config.speed;
                 // (SWEEP-A21): beri satuan/skala yang jelas — dulu hanya
                 // angka tanpa arti ("Kecepatan" 1-10, dst.).
-                if (Layout::SliderRowInt("Kecepatan (1=pelan, 10=cepat)", &bgSpeed, 1, 10, "%d / 10"))
+                if (Layout::SliderRowInt("Kecepatan (1=pelan, 10=cepat)", &bgSpeed, 1, 10, "%d / 10",
+                                         bgLabelW, bgValueW))
                 {
                     AnimatedBg::g_config.speed = bgSpeed;
                     ConfigSet("bgSpeed", bgSpeed);
                 }
                 int bgDensity = AnimatedBg::g_config.density;
-                if (Layout::SliderRowInt("Kepadatan (0-100%)", &bgDensity, 0, 100, "%d / 100"))
+                if (Layout::SliderRowInt("Kepadatan (0-100%)", &bgDensity, 0, 100, "%d / 100",
+                                         bgLabelW, bgValueW))
                 {
                     AnimatedBg::g_config.density = bgDensity;
                     AnimatedBg::Reset();
                     ConfigSet("bgDensity", bgDensity);
                 }
                 int bgGlow = AnimatedBg::g_config.glow;
-                if (Layout::SliderRowInt("Glow (0=mati, 10=maks)", &bgGlow, 0, 10, "%d / 10"))
+                if (Layout::SliderRowInt("Glow (0=mati, 10=maks)", &bgGlow, 0, 10, "%d / 10",
+                                         bgLabelW, bgValueW))
                 {
                     AnimatedBg::g_config.glow = bgGlow;
                     ConfigSet("bgGlow", bgGlow);
                 }
                 int bgAlpha = AnimatedBg::g_config.bgAlpha;
-                if (Layout::SliderRowInt("Opasitas background", &bgAlpha, 30, 100, "%d%%"))
+                if (Layout::SliderRowInt("Opasitas background", &bgAlpha, 30, 100, "%d%%",
+                                         bgLabelW, bgValueW))
                 {
                     AnimatedBg::g_config.bgAlpha = bgAlpha;
                     ConfigSet("bgAlpha", bgAlpha);
@@ -1808,7 +1889,13 @@ void draw_thread()
                     // (SWEEP-A14): label tegas "Custom tersimpan" — dulu
                     // combo menampilkan nilai Custom walau preset aktif
                     // bukan Custom, sehingga terlihat seperti warna aktif.
-                    if (ImGui::Combo("Warna aksen (Custom tersimpan)", &accentIdx, Theme::kAccentColorNames, 10))
+                    // (fix round 3, layout): label DI ATAS combo —
+                    // label panjang ("Warna aksen (Custom tersimpan)")
+                    // di kanan combo membuat baris meluber; kolom label
+                    // tetap Settings (MAIN-1) tidak dipakai di sini
+                    // karena label ini jauh lebih panjang.
+                    ImGui::Text("Warna aksen (Custom tersimpan)");
+                    if (ImGui::Combo("##WarnaAksenCustom", &accentIdx, Theme::kAccentColorNames, 10))
                     {
                         Theme::SetCustomAccent(Theme::kAccentColorValues[accentIdx]);
                         ConfigSet("customAccent", (int)Theme::GetCustomAccent());
@@ -1823,7 +1910,8 @@ void draw_thread()
                         uint32_t acc = Theme::GetCustomAccent();
                         ImVec4 accF(((acc >> 16) & 0xFF) / 255.0f, ((acc >> 8) & 0xFF) / 255.0f,
                                     (acc & 0xFF) / 255.0f, 1.0f);
-                        if (ImGui::ColorEdit3("Warna aksen RGB (Custom)", (float *)&accF))
+                        ImGui::Text("Warna aksen RGB (Custom)");
+                        if (ImGui::ColorEdit3("##WarnaAksenRgb", (float *)&accF))
                         {
                             uint32_t rgb = ((uint32_t)(std::clamp(accF.x, 0.0f, 1.0f) * 255.0f + 0.5f) << 16) |
                                            ((uint32_t)(std::clamp(accF.y, 0.0f, 1.0f) * 255.0f + 0.5f) << 8) |
@@ -1840,7 +1928,8 @@ void draw_thread()
                         ImGui::TextDisabled("Aksen saat ini: %s (custom RGB, bukan preset)", hex);
                     }
                     int bgBaseIdx = Theme::GetCustomBgBase();
-                    if (ImGui::Combo("Background dasar (Custom tersimpan)", &bgBaseIdx, Theme::kBgBaseNames, 4))
+                    ImGui::Text("Background dasar (Custom tersimpan)");
+                    if (ImGui::Combo("##BgDasarCustom", &bgBaseIdx, Theme::kBgBaseNames, 4))
                     {
                         Theme::SetCustomBgBase(bgBaseIdx);
                         ConfigSet("customBgBase", bgBaseIdx);
@@ -1850,7 +1939,7 @@ void draw_thread()
                     if (selectedTheme == (int)Theme::Preset::Custom)
                         ImGui::TextDisabled("Nilai di atas sedang AKTIF (preset Custom).");
                     else
-                        ImGui::TextDisabled("Nilai di atas adalah nilai Custom TERSIMPAN — preset aktif "
+                        ImGui::TextWrapped("Nilai di atas adalah nilai Custom TERSIMPAN - preset aktif "
                                             "memakai warna sendiri, bukan nilai ini.");
                     ImGui::TextWrapped("Memilih warna aksen / background dasar memakai preset Custom.");
                 }
@@ -1864,6 +1953,7 @@ void draw_thread()
             {
                 static const char *renderModeNames[] = {"EGL Hook", "Overlay GLSurfaceView", "SurfaceView EGL"};
                 int renderModeSel = (int)g_renderMode;
+                ImGui::SetNextItemWidth(settingsComboW);
                 if (ImGui::Combo("Render Mode##Global", &renderModeSel, renderModeNames, 3))
                 {
                     g_renderMode = (RenderMode)renderModeSel;
@@ -1891,7 +1981,7 @@ void draw_thread()
                 }
                 ImGui::EndDisabled();
                 if (inInject)
-                    ImGui::TextDisabled("Di dalam game tombol ini tidak berfungsi — tutup game lalu buka "
+                    ImGui::TextWrapped("Di dalam game tombol ini tidak berfungsi - tutup game lalu buka "
                                         "lagi untuk restart overlay.");
                 if (showRestartHint)
                 {
@@ -1926,7 +2016,7 @@ void draw_thread()
             Layout::SectionHeader("Info");
             if (Demo::IsDemoMode())
             {
-                ImGui::Text("Package: (demo — no game)");
+                ImGui::Text("Package: (demo - no game)");
                 ImGui::Text("Version: (demo)");
                 ImGui::Text("Unity: (demo)");
             }
@@ -1935,9 +2025,9 @@ void draw_thread()
                 static auto packageName = Il2cpp::getPackageName();
                 static auto unityVersion = Il2cpp::getUnityVersion();
                 static auto gameVersion = Il2cpp::getGameVersion();
-                ImGui::Text("Package: %s", packageName.c_str());
-                ImGui::Text("Version: %s", gameVersion.c_str());
-                ImGui::Text("Unity: %s", unityVersion.c_str());
+                ImGui::TextWrapped("Package: %s", packageName.c_str());
+                ImGui::TextWrapped("Version: %s", gameVersion.c_str());
+                ImGui::TextWrapped("Unity: %s", unityVersion.c_str());
             }
 #ifdef __aarch64__
             ImGui::Text("Arch: %s", "arm64-v8a");
@@ -1956,6 +2046,10 @@ void draw_thread()
             // user mau (Settings hanya esensial, REDESIGN §9.1); tombol
             // link Telegram sudah dihapus sebelumnya dan tetap nol.
             ImGui::Separator();
+            // (fix round 3, layout — polish kecil): bantalan bawah
+            // supaya baris terakhir tab tidak menempel di tepi bawah
+            // area scroll / footer saat di-scroll mentok.
+            ImGui::Dummy(ImVec2(0.0f, ImGui::GetStyle().ItemSpacing.y));
         } // kTabSettings
     ImGui::EndChild(); // ##content
     // Footer info Unity (REDESIGN §14).

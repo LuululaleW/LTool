@@ -1,6 +1,7 @@
 #include "ClassesTab.h"
 #include "Il2cpp/Il2cpp.h"
 #include "Tool/AnalysisBridge.h"
+#include "Tool/Backups.h"
 #include "Tool/Disassembler.h"
 #include "Tool/Pseudocode.h"
 #include "Tool/Keyboard.h"
@@ -134,7 +135,7 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
     ImGui::PushID(id);
     static std::unordered_map<void *, bool> scanState;
     auto &scanning = scanState[klass];
-    if (ImGui::Button("Find Objects"))
+    if (ImGui::Button("Scan objects class ini"))
     {
         scanning = true;
         std::thread(
@@ -619,7 +620,7 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
             if (!type)
             {
                 callNote = std::string("Tipe parameter '") + (name ? name : "?") +
-                           "' tidak diketahui (metadata tak ter-resolve) — tidak bisa diisi.";
+                           "' tidak diketahui (metadata tak ter-resolve) - tidak bisa diisi.";
             }
             else if (type->isPrimitive() || strcmp(paramTypeName, "System.String") == 0)
             {
@@ -664,7 +665,7 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
             auto *paramClass = type ? type->getClass() : nullptr;
             if (!paramClass)
             {
-                ImGui::TextDisabled("Tipe parameter tidak diketahui — tidak bisa memilih object.");
+                ImGui::TextWrapped("Tipe parameter tidak diketahui - tidak bisa memilih object.");
             }
             else
             {
@@ -1096,7 +1097,7 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                     {
                         // T6: already patched — another preset cannot
                         // apply until Restore.
-                        patcherNote = "Method ini sudah ter-patch — Restore dulu sebelum memakai preset lain.";
+                        patcherNote = "Method ini sudah ter-patch - Restore dulu sebelum memakai preset lain.";
                     }
                 }
                 ImGui::SameLine();
@@ -1110,7 +1111,13 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                 {
                     std::string addReason;
                     if (ModMenuGenerator::AddFeature(method, m.preset->id, "", &addReason))
+                    {
+                        // (D3b, fix round 3): jalur Patcher dulu tidak
+                        // menyimpan backup padahal teks Backups mengklaim
+                        // tiap "Add to Mod Menu" membuat backup.
+                        Backups::SaveBackupForMethod(method);
                         patcherNote = "Ditambahkan ke Mod Menu: " + std::string(method->getName());
+                    }
                     else
                         patcherNote = "Gagal tambah ke Mod Menu: " + addReason;
                 }
@@ -1174,7 +1181,7 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
         // T2: unknown return type — neither the manual gate nor Void
         // matched, but that is not "unsupported", it is unknown.
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 50, 50, 255));
-        ImGui::Text("Return type tidak diketahui — tidak bisa di-patch.");
+        ImGui::TextWrapped("Return type tidak diketahui - tidak bisa di-patch.");
         ImGui::PopStyleColor();
     }
     else
@@ -1190,7 +1197,7 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
         // there is no Patcher::movDouble. Say so before the user types.
         if (strcmp(retName, "System.Double") == 0)
         {
-            ImGui::TextDisabled("Double — nilai dibatasi presisi float.");
+            ImGui::TextDisabled("Double - nilai dibatasi presisi float.");
         }
         ImGui::PushID(type);
         char label[64]{0};
@@ -1499,11 +1506,11 @@ void ClassesTab::HookerView(Il2CppClass *klass, MethodInfo *method, const Method
     char label[16];
     if (!hooked)
     {
-        std::snprintf(label, sizeof(label), "Trace");
+        std::snprintf(label, sizeof(label), "Trace method");
     }
     else
     {
-        std::snprintf(label, sizeof(label), "Restore");
+        std::snprintf(label, sizeof(label), "Untrace method");
         auto value = it->second.hitCount;
         ImGui::Text("Hit Count %d", value);
         ImGui::Separator();
@@ -1677,13 +1684,15 @@ bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const Meth
                         if (ImGui::BeginTabItem("Disassembly"))
                         {
                             std::string text = Disassembler::Format(insns);
-                            ImGui::Text("Capstone: %s",
+                            ImGui::TextWrapped("Capstone: %s",
                                         Disassembler::Available()
                                             ? "OK (via Frida)"
-                                            : "tidak tersedia — dekoder ARM64 minimal");
+                                            : "tidak tersedia - dekoder ARM64 minimal");
                             ImGui::TextUnformatted(text.c_str());
                             if (ImGui::Button("Copy"))
+                            {
                                 ImGui::SetClipboardText(text.c_str());
+                            }
                             ImGui::EndTabItem();
                         }
                         if (ImGui::BeginTabItem("Pseudocode"))
@@ -1700,11 +1709,13 @@ bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const Meth
                             for (const auto &[pname, ptype] : paramsInfo)
                                 popt.paramNames.emplace_back(pname ? pname : "");
                             auto lines = Pseudocode::Build(insns, popt);
-                            ImGui::TextDisabled("Pseudo-C perkiraan (lifter satu-pass) — "
+                            ImGui::TextWrapped("Pseudo-C perkiraan (lifter satu-pass) - "
                                                 "bukan decompiler IDA.");
                             Pseudocode::Draw(lines);
                             if (ImGui::Button("Copy"))
+                            {
                                 ImGui::SetClipboardText(Pseudocode::ToPlainText(lines).c_str());
+                            }
                             ImGui::EndTabItem();
                         }
                         if (ImGui::BeginTabItem("Hex View"))
@@ -1713,7 +1724,9 @@ bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const Meth
                                                                           (uint64_t)method->methodPointer);
                             ImGui::TextUnformatted(hex.c_str());
                             if (ImGui::Button("Copy"))
+                            {
                                 ImGui::SetClipboardText(hex.c_str());
+                            }
                             ImGui::EndTabItem();
                         }
                         if (ImGui::BeginTabItem("Strings"))
@@ -1722,9 +1735,9 @@ bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const Meth
                                                                      (uint64_t)method->methodPointer);
                             if (strings.empty())
                             {
-                                ImGui::TextDisabled("Tidak ada string ASCII (>= 4 karakter) "
+                                ImGui::TextWrapped("Tidak ada string ASCII (>= 4 karakter) "
                                                     "di byte method ini.");
-                                ImGui::TextDisabled("String yang dirujuk ADRP dari luar "
+                                ImGui::TextWrapped("String yang dirujuk ADRP dari luar "
                                                     "method tidak tampil di sini.");
                             }
                             else
@@ -1805,7 +1818,7 @@ void ClassesTab::ClassViewer(Il2CppClass *klass)
         if (!state)
             std::snprintf(label, sizeof(label), "Trace class");
         else
-            std::snprintf(label, sizeof(label), "Restore class");
+            std::snprintf(label, sizeof(label), "Untrace class");
         if (ImGui::Button(label))
         {
             if (!state)
@@ -1874,7 +1887,7 @@ void ClassesTab::ClassViewer(Il2CppClass *klass)
         }
         else
         {
-            ImGui::Text("Methods: %zu | Fields: %zu | Objects: belum di-scan (tekan Inspect Objects)",
+            ImGui::TextWrapped("Methods: %zu | Fields: %zu | Objects: belum di-scan (tekan Inspect Objects)",
                         methodCount, fields.size());
         }
         if (ImGui::CollapsingHeader("Fields"))
@@ -1974,16 +1987,57 @@ void ClassesTab::DrawListOptionsPanel()
         FilterClasses(filter);
     if (ImGui::Checkbox("Hide system classes", &optionsHideSystem))
         FilterClasses(filter);
-    ImGui::TextDisabled("System = UnityEngine.*, Unity.*, System.*, mscorlib, Mono.*");
+    ImGui::TextWrapped("System = UnityEngine.*, Unity.*, System.*, mscorlib, Mono.*");
     if (optionsFavoritesOnly && favorites.empty())
-        ImGui::TextDisabled("No favorites yet — star a class with the star button first.");
+        ImGui::TextWrapped("No favorites yet - star a class with the star button first.");
     ImGui::Separator();
     // Split layout toggle (BUG 5, 30 Nov — item A5 audit): the setting
     // existed in class_tabs.json but had no UI, so the user could never
     // turn split off. Saved immediately via Tool::ConfigSave().
     if (ImGui::Checkbox("Split layout (list | detail)", &splitLayout))
         Tool::ConfigSave();
-    ImGui::TextDisabled("Split aktif bila lebar konten >= 480 px; di bawah itu daftar vertikal.");
+    ImGui::TextWrapped("Split aktif bila lebar konten >= 480 px; di bawah itu daftar vertikal.");
+    // (D8, fix round 3): isi popup "Filter Options" yang lama dipindah
+    // ke sini — satu popup "Options" untuk tampilan daftar + filter.
+    ImGui::Separator();
+    ImGui::TextDisabled("Filter");
+    if (ImGui::Checkbox("Case-Sensitive", &caseSensitive))
+    {
+        FilterClasses(filter);
+    }
+    // T20: the default used to be ON with no explanation, so
+    // "player" silently missed "Player". Default is now OFF
+    // (ClassesTab.h); the hint stays for users who turn it on.
+    ImGui::TextDisabled("Mati = \"player\" menemukan \"Player\".");
+    ImGui::Text("Filter by ");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Class", filterByClass == true))
+    {
+        filterByClass = true;
+        filterByMethod = false;
+        filterByField = false;
+        FilterClasses(filter);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Method", filterByMethod == true))
+    {
+        filterByClass = false;
+        filterByMethod = true;
+        filterByField = false;
+        FilterClasses(filter);
+    }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Field", filterByField == true))
+    {
+        filterByClass = false;
+        filterByMethod = false;
+        filterByField = true;
+        FilterClasses(filter);
+    }
+    if (ImGui::Checkbox("Show All Classes", &showAllClasses))
+    {
+        FilterClasses(filter);
+    }
 }
 
 void ClassesTab::DrawSplitLayout()
@@ -2026,7 +2080,7 @@ void ClassesTab::DrawSplitLayout()
     {
         ImGui::PushID(klass);
         bool fav = IsFavorite(klass);
-        if (ImGui::SmallButton(fav ? "★" : "☆"))
+        if (ImGui::SmallButton(fav ? "*" : "o"))
         {
             ToggleFavorite(klass);
         }
@@ -2176,16 +2230,11 @@ void ClassesTab::Draw(int index, bool closeable)
         if (!showAllClasses && filteredClasses.size() >= (size_t)MAX_CLASSES &&
             classes.size() > (size_t)MAX_CLASSES)
         {
-            ImGui::TextDisabled("Menampilkan 500 pertama — persempit filter atau aktifkan Show All Classes.");
+            ImGui::TextWrapped("Menampilkan 500 pertama - persempit filter atau aktifkan Show All Classes.");
         }
-        if (ImGui::Button("Filter Options"))
-        {
-            ImGui::OpenPopup("FilterOptions");
-        }
-        // List display options (REDESIGN §9.7): sort A-Z, favorites
-        // only, hide system classes. Separate from "Filter Options"
-        // (which is about the text filter); this is about the list.
-        ImGui::SameLine();
+        // List display options + filter (REDESIGN §9.7, D8 fix round 3):
+        // sort A-Z, favorites only, hide system classes, case-sensitive,
+        // filter-by, show-all — satu popup "Options" (dulu dua tombol).
         if (ImGui::Button("Options"))
         {
             ImGui::OpenPopup("ListOptions");
@@ -2210,7 +2259,7 @@ void ClassesTab::Draw(int index, bool closeable)
             if (!traceState)
                 std::snprintf(label, sizeof(label), "Trace all (filter)");
             else
-                std::snprintf(label, sizeof(label), "Restore all (filter)");
+                std::snprintf(label, sizeof(label), "Untrace all (filter)");
 
             bool disabled = false;
             if (processing)
@@ -2314,47 +2363,6 @@ void ClassesTab::Draw(int index, bool closeable)
                 ImGui::Text("Processing %d of %d ...", progress, maxProgress);
             }
         }
-        if (ImGui::BeginPopup("FilterOptions"))
-        {
-            if (ImGui::Checkbox("Case-Sensitive", &caseSensitive))
-            {
-                FilterClasses(filter);
-            }
-            // T20: the default used to be ON with no explanation, so
-            // "player" silently missed "Player". Default is now OFF
-            // (ClassesTab.h); the hint stays for users who turn it on.
-            ImGui::TextDisabled("Mati = \"player\" menemukan \"Player\".");
-            ImGui::Text("Filter by ");
-            ImGui::SameLine();
-            if (ImGui::RadioButton("Class", filterByClass == true))
-            {
-                filterByClass = true;
-                filterByMethod = false;
-                filterByField = false;
-                FilterClasses(filter);
-            }
-            ImGui::SameLine();
-            if (ImGui::RadioButton("Method", filterByMethod == true))
-            {
-                filterByClass = false;
-                filterByMethod = true;
-                filterByField = false;
-                FilterClasses(filter);
-            }
-            ImGui::SameLine();
-            if (ImGui::RadioButton("Field", filterByField == true))
-            {
-                filterByClass = false;
-                filterByMethod = false;
-                filterByField = true;
-                FilterClasses(filter);
-            }
-            if (ImGui::Checkbox("Show All Classes", &showAllClasses))
-            {
-                FilterClasses(filter);
-            }
-            ImGui::EndPopup();
-        }
         ImGui::Separator();
         // WS8: detect a split-layout toggle (either direction) so the
         // method open state + active sub-tab survive it: MethodViewer
@@ -2392,7 +2400,7 @@ void ClassesTab::Draw(int index, bool closeable)
                 // no-split could never be filled without switching modes.
                 ImGui::PushID(klass);
                 bool fav = IsFavorite(klass);
-                if (ImGui::SmallButton(fav ? "★" : "☆"))
+                if (ImGui::SmallButton(fav ? "*" : "o"))
                 {
                     ToggleFavorite(klass);
                 }
@@ -2873,7 +2881,7 @@ void ClassesTab::ImGuiJson(Il2CppObject *rootObj)
             snprintf(fileName, sizeof(fileName), "dump_%s (%p).json", currentObj->klass->getName(), currentObj);
             ImGui::Text("File will be saved as %s", fileName);
             ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 255, 50, 255));
-            ImGui::Text("Note: This may take a while depending on the size of the object");
+            ImGui::TextWrapped("Note: This may take a while depending on the size of the object");
             ImGui::Text("Do not touch the screen if it's freezing!");
             ImGui::PopStyleColor();
             if (ImGui::Button("Proceed", ImVec2(ImGui::GetContentRegionAvail().x, 0)))
@@ -2904,14 +2912,14 @@ void ClassesTab::ImGuiJson(Il2CppObject *rootObj)
                 {
                     char statusBuf[640]{0};
                     std::snprintf(statusBuf, sizeof(statusBuf),
-                                  "Disimpan: %s (%zu byte di disk, %zu byte JSON) — %s",
+                                  "Disimpan: %s (%zu byte di disk, %zu byte JSON) - %s",
                                   savedName.c_str(), (size_t)diskSize, jsonBytes, fullPath.c_str());
                     objectDumpStatus = statusBuf;
                 }
                 else
                 {
                     objectDumpStatus = "GAGAL menyimpan " + savedName +
-                                       " — file tidak tertulis (periksa ruang penyimpanan / izin). Lokasi: " +
+                                       " - file tidak tertulis (periksa ruang penyimpanan / izin). Lokasi: " +
                                        fullPath;
                     LOGE("Dump to file failed: %s", fullPath.c_str());
                 }

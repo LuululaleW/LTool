@@ -132,7 +132,7 @@ SuggestedPatch SuggestFromPseudocode(const std::vector<Disassembler::Insn> &insn
         out.presetId = retVoid ? "ret-only" : "nop";
         out.kindName = "Lewati method (ret saja)";
         out.patchValue = "";
-        out.reason = "Pseudocode: instruksi pertama sudah ret — method tidak berbuat apa-apa "
+        out.reason = "Pseudocode: instruksi pertama sudah ret - method tidak berbuat apa-apa "
                      "sebelum kembali.";
         out.score = hasBranchOrCall ? 50 : 70;
         out.fromPseudocode = true;
@@ -244,7 +244,7 @@ AnalyzedMethod AnalyzeMethod(MethodInfo *method)
     out.method = method;
     if (!method)
     {
-        out.note = "Method null — tidak ada yang bisa dianalisis.";
+        out.note = "Method null - tidak ada yang bisa dianalisis.";
         return out;
     }
     out.methodName = method->getName() ? method->getName() : "?";
@@ -303,7 +303,7 @@ AnalyzedMethod AnalyzeMethod(MethodInfo *method)
         }
         out.insns = Disassembler::Disassemble(method->methodPointer);
         if (!Disassembler::Available())
-            out.note = "Capstone tidak tersedia — disassembly berupa hex dump; saran dari "
+            out.note = "Capstone tidak tersedia - disassembly berupa hex dump; saran dari "
                        "pseudocode tidak aktif.";
         // Byte asli: gabung byte instruksi awal (maks 4 instruksi).
         std::string bytes;
@@ -317,7 +317,7 @@ AnalyzedMethod AnalyzeMethod(MethodInfo *method)
     }
     else
     {
-        out.note = "Method tidak punya methodPointer — tidak ada byte/disassembly untuk dianalisis.";
+        out.note = "Method tidak punya methodPointer - tidak ada byte/disassembly untuk dianalisis.";
     }
 
     // Saran 1: auto-detect dari nama + return type (maks 3 teratas).
@@ -388,7 +388,7 @@ bool AddToGenerator(const AnalyzedMethod &analyzed, const SuggestedPatch &sugges
 {
     if (!analyzed.method || suggestion.presetId.empty())
     {
-        status = "Tidak ada saran yang dipilih — pilih satu saran dulu.";
+        status = "Tidak ada saran yang dipilih - pilih satu saran dulu.";
         return false;
     }
     return ModMenuGenerator::AddFeatureFromAnalysis(analyzed.method, suggestion.presetId.c_str(),
@@ -406,12 +406,12 @@ std::string FormatAnalysisSummary(const AnalyzedMethod &a)
     out += a.className + "::" + a.methodName + " " + a.paramSummary + "\n";
     out += "Return: " + (a.returnType.empty() ? "?" : a.returnType) + "\n";
     out += "Lib: " + a.libName + "  Offset: " + a.offsetHex +
-           (a.offsetRelative ? " (relatif, ASLR-aman)" : " (ABSOLUT — dladdr gagal, periksa dulu!)") + "\n";
+           (a.offsetRelative ? " (relatif, ASLR-aman)" : " (ABSOLUT - dladdr gagal, periksa dulu!)") + "\n";
     out += "Alamat saat ini: " + a.addressHex + "\n";
     out += "Byte asli: " + (a.originalHexBytes.empty() ? "-" : a.originalHexBytes) + "\n";
     if (!a.note.empty())
         out += "Catatan: " + a.note + "\n";
-    out += "Saran patch (periksa dulu — heuristik, bukan kepastian):\n";
+    out += "Saran patch (periksa dulu - heuristik, bukan kepastian):\n";
     bool anySuggestion = false;
     for (auto &s : a.suggestions)
     {
@@ -427,7 +427,7 @@ std::string FormatAnalysisSummary(const AnalyzedMethod &a)
                "): " + s.reason + "\n";
     }
     if (!anySuggestion)
-        out += "  (tidak ada saran — pola nilai-kembali tidak dikenali)\n";
+        out += "  (tidak ada saran - pola nilai-kembali tidak dikenali)\n";
     return out;
 }
 
@@ -504,16 +504,16 @@ std::vector<StringHit> SearchStringInMethods(const std::vector<MethodInfo *> &ca
 
 void DrawAnalysisPanel(AnalyzedMethod &analyzed)
 {
-    ImGui::TextWrapped("Saran patch (periksa dulu) — hasil analisis ini HEURISTIK, bukan kepastian. "
+    ImGui::TextWrapped("Saran patch (periksa dulu) - hasil analisis ini HEURISTIK, bukan kepastian. "
                        "Periksa pseudocode + nilai kembali sebelum generate.");
     if (!analyzed.note.empty())
         ImGui::TextWrapped("Catatan: %s", analyzed.note.c_str());
-    ImGui::Text("Method: %s::%s %s", analyzed.className.c_str(), analyzed.methodName.c_str(),
+    ImGui::TextWrapped("Method: %s::%s %s", analyzed.className.c_str(), analyzed.methodName.c_str(),
                 analyzed.paramSummary.c_str());
-    ImGui::Text("Return: %s   Offset: %s%s", analyzed.returnType.c_str(), analyzed.offsetHex.c_str(),
-                analyzed.offsetRelative ? "" : "  (ABSOLUT — periksa dulu!)");
+    ImGui::TextWrapped("Return: %s   Offset: %s%s", analyzed.returnType.c_str(), analyzed.offsetHex.c_str(),
+                analyzed.offsetRelative ? "" : "  (ABSOLUT - periksa dulu!)");
     if (!analyzed.originalHexBytes.empty())
-        ImGui::Text("Byte asli: %s", analyzed.originalHexBytes.c_str());
+        ImGui::TextWrapped("Byte asli: %s", analyzed.originalHexBytes.c_str());
 
     static std::string luaPreview;
     static std::string statusText;
@@ -555,7 +555,7 @@ void DrawAnalysisPanel(AnalyzedMethod &analyzed)
                 Backups::SaveBackupForMethod(analyzed.method);
         }
         ImGui::SameLine();
-        if (ImGui::Button("Generate Lua"))
+        if (ImGui::Button("Add & Generate Lua"))
         {
             if (AddToGenerator(analyzed, s, statusText))
             {
@@ -586,19 +586,19 @@ void DrawAnalysisPanel(AnalyzedMethod &analyzed)
         if (ImGui::Button("Copy script"))
         {
             ImGui::SetClipboardText(luaPreview.c_str());
-            copyStatus = "Copy diminta via clipboard sistem — belum terverifikasi di HP "
+            copyStatus = "Copy diminta via clipboard sistem - belum terverifikasi di HP "
                          "(backend Android menandai clipboard belum diimplementasi).";
         }
         ImGui::SameLine();
         // (SWEEP-G7): tombol ini TIDAK bernavigasi — panel ini dirender
         // di dalam tab Tools, tidak ada mekanisme pindah tab dari sini.
         // Jadi teks petunjuk saja, tanpa janji navigasi.
-        ImGui::TextDisabled("Fitur sudah masuk daftar — buka tab Generator (sidebar) untuk Generate main.cpp / Lua.");
+        ImGui::TextWrapped("Fitur sudah masuk daftar - buka tab Generator (sidebar) untuk Generate main.cpp / Lua.");
     }
     if (ImGui::Button("Copy ringkasan analisis"))
     {
         ImGui::SetClipboardText(FormatAnalysisSummary(analyzed).c_str());
-        copyStatus = "Copy diminta via clipboard sistem — belum terverifikasi di HP "
+        copyStatus = "Copy diminta via clipboard sistem - belum terverifikasi di HP "
                      "(backend Android menandai clipboard belum diimplementasi).";
     }
     if (!copyStatus.empty())
@@ -607,7 +607,7 @@ void DrawAnalysisPanel(AnalyzedMethod &analyzed)
 
 void DrawArtifexPanel()
 {
-    ImGui::TextDisabled("ARTIFEX — analisis & alat bantu generator. Semua saran di sini heuristik; "
+    ImGui::TextWrapped("ARTIFEX - analisis & alat bantu generator. Semua saran di sini heuristik; "
                         "periksa dulu sebelum generate.");
     if (ImGui::BeginTabBar("##artifexSubTabs"))
     {
@@ -631,14 +631,9 @@ void DrawArtifexPanel()
             ObjectScanner::DrawObjectScannerPanel();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Tracer"))
+        if (ImGui::BeginTabItem("Tracer Hits"))
         {
             Tracer::DrawTracerPanel();
-            ImGui::EndTabItem();
-        }
-        if (ImGui::BeginTabItem("Speed"))
-        {
-            Tracer::DrawSpeedPanel();
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();

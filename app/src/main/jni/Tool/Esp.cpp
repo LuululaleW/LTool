@@ -354,7 +354,7 @@ std::string ResolveStatusText()
     if (r.cameraClass && r.w2s)
         return "Kamera + WorldToScreenPoint ditemukan.";
     if (r.retryCount >= 5)
-        return "Resolve gagal setelah 5 percobaan — kamera belum siap / class belum ada.";
+        return "Resolve gagal setelah 5 percobaan - kamera belum siap / class belum ada.";
     char buf[160];
     snprintf(buf, sizeof(buf),
              "Belum ketemu (percobaan %d/5, coba lagi otomatis tiap >=5 detik).", r.retryCount);
@@ -815,13 +815,13 @@ void DrawSettings()
     // sendiri (TextFieldButton); sisanya dikumpulkan di flag ini.
     bool changed = false;
 
-    ImGui::Text("ESP — generic (Unity/IL2CPP)");
+    ImGui::Text("ESP - generic (Unity/IL2CPP)");
     ImGui::TextWrapped("Target kosong = semua GameObject. Isi Target Class "
                        "untuk musuh saja (mis. DProject.ZombieBase). "
                        "Skeleton di sini ESTIMASI dari kotak, bukan tulang asli.");
-    ImGui::TextDisabled("ESP default MATI — isi Target Class dulu, lalu aktifkan "
+    ImGui::TextWrapped("ESP default MATI - isi Target Class dulu, lalu aktifkan "
                         "\"Enable ESP\", supaya tidak menggambar semua objek.");
-    ImGui::TextDisabled("Pengaturan tersimpan otomatis tiap ada perubahan (autosave).");
+    ImGui::TextWrapped("Pengaturan tersimpan otomatis tiap ada perubahan (autosave).");
     ImGui::Separator();
 
     changed |= ImGui::Checkbox("Enable ESP", &cfg.enabled);
@@ -866,8 +866,8 @@ void DrawSettings()
         ImVec4 preview = RainbowColor((float)ImGui::GetTime(), cfg.rainbowSpeed);
         ImGui::ColorButton("##rainbowPreview", preview, ImGuiColorEditFlags_NoPicker, ImVec2(48, 0));
         ImGui::SameLine();
-        ImGui::TextDisabled("Box, snap lines, skeleton & FOV circle all follow this hue.");
-        ImGui::TextDisabled("Fixed colors below are kept and return when you switch back.");
+        ImGui::TextWrapped("Box, snap lines, skeleton & FOV circle all follow this hue.");
+        ImGui::TextWrapped("Fixed colors below are kept and return when you switch back.");
     }
     else
     {
@@ -887,7 +887,7 @@ void DrawSettings()
     // E4: health bar diam-diam butuh KEDUA getter terisi (Collect:
     // healthGetter DAN maxHealthGetter tidak kosong). Jelaskan di UI
     // supaya user yang hanya mengisi satu tidak mengira bar-nya rusak.
-    ImGui::TextDisabled("Health bar hanya muncul bila Health Getter DAN Max HP Getter "
+    ImGui::TextWrapped("Health bar hanya muncul bila Health Getter DAN Max HP Getter "
                         "keduanya terisi.");
     // E3: field "Update Method" dihapus dari UI — tidak ada satu pun
     // pemakai updateMethod di luar Esp.cpp/Esp.h (hanya untuk hook di
@@ -895,9 +895,6 @@ void DrawSettings()
     // config, supaya nilai lama tidak hilang bila nanti dipakai.
     ImGui::Separator();
 
-    if (ImGui::Button("Save ESP config"))
-        SaveConfig();
-    ImGui::SameLine();
     // E16: "Reload config" dulu langsung membuang semua edit di memori
     // tanpa konfirmasi. Kini klik dua kali: klik pertama mempersenjatai,
     // klik kedua baru reload. (Dengan autosave E2, edit yang belum
@@ -923,18 +920,18 @@ void DrawSettings()
     ImGui::SameLine();
     if (ImGui::Button("Coba lagi (retry resolve)"))
         ResetResolved();
-    ImGui::TextDisabled("Retry resolve: pakai bila ESP kosong karena class Unity belum siap saat pertama dibuka.");
+    ImGui::TextWrapped("Retry resolve: pakai bila ESP kosong karena class Unity belum siap saat pertama dibuka.");
     // E16: tombol retry dulu tanpa umpan balik — kini tampil percobaan
     // ke berapa / apakah kamera sudah ketemu.
-    ImGui::TextDisabled("%s", ResolveStatusText().c_str());
+    ImGui::TextWrapped("%s", ResolveStatusText().c_str());
     if (confirmReload)
-        ImGui::TextDisabled("Reload membaca ulang esp_config.json dari file — edit yang belum "
+        ImGui::TextWrapped("Reload membaca ulang esp_config.json dari file - edit yang belum "
                             "tersimpan akan hilang.");
 
     ImGui::Separator();
     ImGui::Text("Chams (OpenGL, via glDrawElements hook)");
     ImGui::TextWrapped("Chams mewarnai model yang shader-nya cocok. "
-                       "Default shader \"unity_SHC\" — ubah bila game memakai "
+                       "Default shader \"unity_SHC\" - ubah bila game memakai "
                        "shader lain. Butuh game OpenGL; tidak aktif otomatis.");
     static bool chamsInstallFailed = false;
     if (ImGui::Button(Chams::IsInstalled() ? "Uninstall Chams" : "Install Chams"))
@@ -957,10 +954,10 @@ void DrawSettings()
     ImGui::SameLine();
     ImGui::Text("Status: %s", Chams::IsInstalled() ? "installed" : "not installed");
     if (chamsInstallFailed)
-        ImGui::TextDisabled("Install Chams gagal — lihat logcat (simbol GL tidak ketemu / hook gagal).");
+        ImGui::TextWrapped("Install Chams gagal - lihat logcat (simbol GL tidak ketemu / hook gagal).");
     // E5: Install saja tidak menghasilkan apa-apa yang terlihat — mode
     // default 0 = Off, dan UI dulu tidak mengatakannya.
-    ImGui::TextWrapped("Setelah Install, pilih mode selain 0 (Off) — mode 0 = Chams "
+    ImGui::TextWrapped("Setelah Install, pilih mode selain 0 (Off) - mode 0 = Chams "
                        "tidak terlihat di game walau sudah terpasang.");
     if (!Chams::IsInstalled())
         ImGui::TextDisabled("Kontrol Chams di bawah aktif setelah Install.");
@@ -1013,7 +1010,7 @@ void DrawSettings()
         ImVec4 preview = RainbowColor((float)ImGui::GetTime(), Chams::GetRainbowSpeed());
         ImGui::ColorButton("##chamsRainbowPreview", preview, ImGuiColorEditFlags_NoPicker, ImVec2(48, 0));
         ImGui::SameLine();
-        ImGui::TextDisabled("Visible mengikuti hue ini, in-wall hue +180°.");
+        ImGui::TextDisabled("Visible mengikuti hue ini, in-wall hue +180 deg.");
     }
     {
         std::string shaderBtn = "Shader: " + Chams::GetShaderName();
@@ -1039,7 +1036,7 @@ void DrawSettings()
         auto seen = Chams::SeenShaders();
         if (seen.empty())
         {
-            ImGui::TextDisabled("Belum ada shader tercatat — Install Chams dulu, lalu mainkan "
+            ImGui::TextWrapped("Belum ada shader tercatat - Install Chams dulu, lalu mainkan "
                                 "gamenya (nama uniform dicatat tiap glGetUniformLocation).");
         }
         else
@@ -1076,7 +1073,7 @@ void DrawSettings()
                 }
                 shown++;
             }
-            ImGui::TextDisabled("%zu shader tercatat, menampilkan %d (maks. 50). "
+            ImGui::TextWrapped("%zu shader tercatat, menampilkan %d (maks. 50). "
                                 "Ketuk nama untuk memakai shader itu.",
                                 seen.size(), shown);
         }

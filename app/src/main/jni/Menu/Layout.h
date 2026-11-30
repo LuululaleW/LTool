@@ -33,8 +33,25 @@ void SectionHeader(const char *title);
 // Slider ala ARTIFEX: slider memenuhi lebar dengan nilai di tengah,
 // label di kanan. Mengembalikan true bila nilai berubah (seperti
 // ImGui::SliderInt/SliderFloat).
-bool SliderRowInt(const char *label, int *v, int vMin, int vMax, const char *fmt = "%d");
-bool SliderRowFloat(const char *label, float *v, float vMin, float vMax, const char *fmt = "%.2f");
+//
+// Varian kolom tetap (fix round 3, layout): bila `labelWidth` > 0,
+// baris digambar [label | slider | nilai] — label di kolom tetap
+// selebar `labelWidth` di kiri, slider mengisi sisa lebar, nilai
+// (format `fmt`) rata kanan di kolom nilai tetap di kanan. `labelWidth`
+// HARUS >= label terlebar dalam grup (pemanggil menghitungnya sekali
+// dari label terpanjang dan memakainya untuk semua baris grup itu);
+// `valueWidth` > 0 memaksa lebar kolom nilai yang sama untuk semua
+// baris (0 = otomatis dari nilai maksimum format). Tanpa kedua
+// parameter (0, 0) perilakunya persis seperti dulu (slider kiri,
+// label kanan) — pemanggil lama tidak berubah. Varian kolom tetap
+// dipakai slider Background & Warna di Settings, yang dulu lebar
+// slidernya beda-beda per baris (lebar label beda) sehingga label
+// mulai di x berbeda-beda; nilai juga tidak lagi tertulis di dalam
+// slider (di tengah frame, menimpa grab) melainkan di kolomnya sendiri.
+bool SliderRowInt(const char *label, int *v, int vMin, int vMax, const char *fmt = "%d",
+                  float labelWidth = 0.0f, float valueWidth = 0.0f);
+bool SliderRowFloat(const char *label, float *v, float vMin, float vMax, const char *fmt = "%.2f",
+                    float labelWidth = 0.0f, float valueWidth = 0.0f);
 
 // Banner status satu baris penuh (mis. "ESP ACTIVATED [ON]"): latar
 // aksen bila on, latar redup bila off. Teks di tengah.

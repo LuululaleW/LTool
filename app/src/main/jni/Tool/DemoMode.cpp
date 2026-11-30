@@ -159,7 +159,7 @@ static void DrawDemoMethod(int ci, int mi)
             ImGui::BeginDisabled(true);
             ImGui::Button("Call (demo)");
             ImGui::EndDisabled();
-            ImGui::TextDisabled("Demo: Call tidak dijalankan — tidak ada game.\n"
+            ImGui::TextWrapped("Demo: Call tidak dijalankan - tidak ada game.\n"
                                 "Contoh tampilan hasil (bukan dari game): %s() -> %s  (contoh)",
                                 m.name, m.exampleResult);
             if (!st.callNote.empty())
@@ -192,7 +192,7 @@ static void DrawDemoMethod(int ci, int mi)
             }
             else
             {
-                ImGui::Text("Tidak ada preset yang cocok untuk method ini (contoh).");
+                ImGui::TextWrapped("Tidak ada preset yang cocok untuk method ini (contoh).");
             }
             ImGui::Separator();
             // T16: "Add to Mod Menu" DINONAKTIFKAN di demo — di game tombol
@@ -203,7 +203,13 @@ static void DrawDemoMethod(int ci, int mi)
             ImGui::BeginDisabled(true);
             ImGui::Button("Add to Mod Menu (demo)");
             ImGui::EndDisabled();
-            ImGui::TextDisabled("Demo: tidak ada patch nyata untuk ditambahkan ke generator.");
+            ImGui::TextWrapped("Demo: tidak ada patch nyata untuk ditambahkan ke generator.");
+            ImGui::EndTabItem();
+        }
+        // --- Tracer (paritas inject, D11 fix round 3) ---
+        if (ImGui::BeginTabItem("Tracer"))
+        {
+            ImGui::TextWrapped("Tracer butuh game sungguhan - tidak ada method demo yang terpanggil.");
             ImGui::EndTabItem();
         }
         // --- Opcode (4-pane ala IDA — Workstream 4, REDESIGN §14) ---
@@ -233,10 +239,10 @@ static void DrawDemoMethod(int ci, int mi)
             {
                 if (ImGui::BeginTabItem("Disassembly"))
                 {
-                    ImGui::Text("Capstone: %s",
+                    ImGui::TextWrapped("Capstone: %s",
                                 Disassembler::Available()
                                     ? "OK (via Frida)"
-                                    : "tidak tersedia di demo — dekoder ARM64 minimal");
+                                    : "tidak tersedia di demo - dekoder ARM64 minimal");
                     ImGui::TextUnformatted(Disassembler::Format(insns).c_str());
                     // G14 (sapu sejenis): Copy lewat bridge Java, bukan
                     // SetClipboardText (no-op di backend Android ini).
@@ -252,7 +258,7 @@ static void DrawDemoMethod(int ci, int mi)
                 if (ImGui::BeginTabItem("Pseudocode"))
                 {
                     auto lines = Pseudocode::Build(insns, popt);
-                    ImGui::TextDisabled("Pseudo-C perkiraan (contoh demo) — bukan decompiler IDA.");
+                    ImGui::TextWrapped("Pseudo-C perkiraan (contoh demo) - bukan decompiler IDA.");
                     Pseudocode::Draw(lines);
                     if (ImGui::Button("Copy"))
                         demoOpcodeCopyStatus =
@@ -292,7 +298,7 @@ static void DrawDemoMethod(int ci, int mi)
                 }
                 ImGui::EndTabBar();
             }
-            ImGui::TextDisabled("Byte contoh ARM64 — bukan dari game.");
+            ImGui::TextDisabled("Byte contoh ARM64 - bukan dari game.");
             ImGui::EndTabItem();
         }
         ImGui::EndTabBar();
@@ -345,7 +351,7 @@ static bool DemoNameMatchesFilter(const char *name, const char *filter)
 void DrawTools()
 {
     EnsureStates();
-    ImGui::TextWrapped("Demo classes — data contoh statis, bukan dari game.");
+    ImGui::TextWrapped("Demo classes - data contoh statis, bukan dari game.");
     // T25: baris search / Image / All / Trace-all — cermin baris atas tab
     // Tools inject (ClassesTab.cpp:1910-1990), sejauh mungkin di demo.
     ImGui::InputText("Cari class (demo)", g_demoFilter, sizeof(g_demoFilter));
@@ -368,7 +374,7 @@ void DrawTools()
         ImGui::BeginDisabled(true);
         ImGui::Button("Trace all (demo)");
         ImGui::EndDisabled();
-        ImGui::TextDisabled("Image/Trace di demo hanya contoh — butuh game sungguhan.");
+        ImGui::TextWrapped("Image/Trace di demo hanya contoh - butuh game sungguhan.");
     }
     // Options demo (REDESIGN §9.7): pengaturan tampilan daftar class.
     // T26: label disamakan ke bahasa Inggris seperti inject ("Sort A-Z /
@@ -383,9 +389,9 @@ void DrawTools()
         changed |= ImGui::Checkbox("Favorites only", &g_demoFavOnly);
         changed |= ImGui::Checkbox("Hide system classes", &g_demoHideSystem);
         ImGui::TextDisabled("System = UnityEngine.*, System.*, dsb.");
-        ImGui::TextDisabled("(tidak ada class sistem di demo — semua class Demo.*)");
+        ImGui::TextDisabled("(tidak ada class sistem di demo - semua class Demo.*)");
         if (g_demoFavOnly && !g_demoFav[0] && !g_demoFav[1] && !g_demoFav[2])
-            ImGui::TextDisabled("No favorites yet — star a class with the star button first.");
+            ImGui::TextWrapped("No favorites yet - star a class with the star button first.");
         ImGui::EndPopup();
     }
     ImGui::Separator();
@@ -448,7 +454,7 @@ void DrawTools()
         {
             const int ci = visible[vi];
             char rowLabel[128]{0};
-            snprintf(rowLabel, sizeof(rowLabel), "%s %s", g_demoFav[ci] ? "★" : "☆",
+            snprintf(rowLabel, sizeof(rowLabel), "%s %s", g_demoFav[ci] ? "*" : "o",
                      kDemoClasses[ci].name);
             if (ImGui::Selectable(rowLabel, g_demoSelected == ci) && g_demoSelected != ci)
             {
@@ -497,7 +503,7 @@ void DrawTools()
         ImGui::BeginDisabled(true);
         ImGui::Button("Inspect Objects (demo)");
         ImGui::EndDisabled();
-        ImGui::TextDisabled("Inspect Objects butuh game sungguhan (tidak ada objek demo).");
+        ImGui::TextWrapped("Inspect Objects butuh game sungguhan (tidak ada objek demo).");
         for (size_t mi = 0; mi < kDemoClasses[ci].methods.size(); mi++)
         {
             ImGui::PushID((int)mi);
@@ -515,7 +521,7 @@ void DrawTools()
             const int ci = visible[vi];
             ImGui::PushID(ci);
             char headerLabel[128]{0};
-            snprintf(headerLabel, sizeof(headerLabel), "%s %s", g_demoFav[ci] ? "★" : "☆",
+            snprintf(headerLabel, sizeof(headerLabel), "%s %s", g_demoFav[ci] ? "*" : "o",
                      kDemoClasses[ci].name);
             if (ImGui::CollapsingHeader(headerLabel))
             {
@@ -791,7 +797,7 @@ void LoadDemoUiSettings()
 
 void DrawEspSettings()
 {
-    ImGui::TextWrapped("Demo ESP — gambar contoh di layar (bukan entity game).");
+    ImGui::TextWrapped("Demo ESP - gambar contoh di layar (bukan entity game).");
     ImGui::Separator();
     bool changed = false;
     changed |= ImGui::Checkbox("Enable ESP (contoh)", &g_esp.enabled);
@@ -848,7 +854,7 @@ void DrawEspSettings()
     // tersimpan seperti pengaturan demo lain, dan mati (disabled) sampai
     // "Install" ditekan, supaya tidak mengajarkan konfigurasi yang
     // seolah langsung berpengaruh.
-    ImGui::Text("Chams (contoh — tidak mengubah game)");
+    ImGui::Text("Chams (contoh - tidak mengubah game)");
     ImGui::TextWrapped("Chams mewarnai model yang shader-nya cocok. Di demo tidak ada "
                        "game OpenGL, jadi Install di sini hanya contoh dan tidak "
                        "mengubah apa pun di layar.");
@@ -880,7 +886,7 @@ void DrawEspSettings()
             ImGui::EndCombo();
         }
         if (g_esp.chamsMode == 0 && g_esp.chamsInstalled)
-            ImGui::TextDisabled("Mode 0 = Off — pilih mode lain supaya Chams terlihat di game.");
+            ImGui::TextWrapped("Mode 0 = Off - pilih mode lain supaya Chams terlihat di game.");
         changed |= ImGui::ColorEdit4("Chams in-wall color (contoh)", (float *)&g_esp.chamsInWallColor);
         changed |= ImGui::ColorEdit4("Chams visible color (contoh)", (float *)&g_esp.chamsVisibleColor);
         if (ImGui::Checkbox("Chams rainbow (contoh)", &g_esp.chamsRainbow))
@@ -897,7 +903,7 @@ void DrawEspSettings()
             ImGui::ColorButton("##demoChamsRainbowPreview", preview, ImGuiColorEditFlags_NoPicker,
                                ImVec2(48, 0));
             ImGui::SameLine();
-            ImGui::TextDisabled("Visible mengikuti hue ini, in-wall hue +180°.");
+            ImGui::TextDisabled("Visible mengikuti hue ini, in-wall hue +180 deg.");
         }
         static char demoChamsShaderBuf[128]{0};
         static bool demoChamsShaderLoaded = false;
@@ -915,11 +921,9 @@ void DrawEspSettings()
         ImGui::EndDisabled();
     }
     ImGui::TextDisabled("Target class / HP getter tidak berlaku di demo.");
-    // E19: perbedaan persistensi dijelaskan di tempatnya — demo menyimpan
-    // otomatis tiap perubahan (di bawah); di game, pengaturan ESP hanya
-    // tersimpan bila menekan "Save ESP config" di tab ESP.
-    ImGui::TextDisabled("Demo menyimpan otomatis tiap perubahan; di game tekan "
-                        "\"Save ESP config\" supaya tersimpan.");
+    // E19: perbedaan persistensi dijelaskan di tempatnya — demo dan game
+    // sama-sama menyimpan otomatis tiap perubahan (autosave E2, D9).
+    ImGui::TextWrapped("Menyimpan otomatis tiap perubahan, di demo maupun di game.");
     if (changed)
         SaveEspSettings();
 }
@@ -1222,11 +1226,11 @@ static std::string BuildDemoMainCpp(const std::string &projectName)
     // Menu.cpp::Icon()). Offset + patch bytes di bawah ini CONTOH.
     std::string out;
     out += "// SPDX-License-Identifier: GPL-3.0-only\n";
-    out += "// CONTOH hasil generate — DEMO MODE (bukan dari game sungguhan).\n";
+    out += "// CONTOH hasil generate - DEMO MODE (bukan dari game sungguhan).\n";
     out += "// Offset + patch bytes di bawah ini CONTOH.\n";
     out += "// File asli dibuat ModMenuGenerator dari method yang dipilih di\n";
     out += "// tab Tools saat game sungguhan jalan. Template: LGLTeam\n";
-    out += "// Android-Mod-Menu (GPL-3.0) — letakkan file ini ke salinan\n";
+    out += "// Android-Mod-Menu (GPL-3.0) - letakkan file ini ke salinan\n";
     out += "// template itu (butuh Menu/, Includes/, KittyMemory, Dobby).\n\n";
     out += "#include \"Menu/Menu.hpp\"\n";
     out += "#include \"Menu/Jni.hpp\"\n";
@@ -1296,12 +1300,12 @@ static std::string HexToLuaByteList(const std::string &hex)
 static std::string BuildDemoLuaScript(const std::string &projectName, int target)
 {
     std::string out;
-    out += "-- CONTOH script Lua — DEMO MODE (bukan dari game sungguhan).\n";
+    out += "-- CONTOH script Lua - DEMO MODE (bukan dari game sungguhan).\n";
     out += "-- Dibuat dari patch demo tab Tools (offset + bytes contoh).\n";
     if (target == 1)
     {
         out += "-- Target: Game Guardian (API gg.*). GG tidak bisa memanggil\n";
-        out += "-- method IL2CPP by name — patch ditulis sebagai byte mentah\n";
+        out += "-- method IL2CPP by name - patch ditulis sebagai byte mentah\n";
         out += "-- ke alamat (base lib + offset) lewat gg.setValues.\n\n";
         out += "local libBase = 0\n";
         out += "for _, r in ipairs(gg.getRangesList(\"libil2cpp.so\")) do\n";
@@ -1357,7 +1361,7 @@ static std::string BuildDemoLuaScript(const std::string &projectName, int target
         out += "local states = {}\n";
         out += "for i = 1, #items do states[i] = false end\n\n";
         out += "gg.toast(\"ModMenu_" + projectName + " (demo, GG) dimuat: " + std::to_string(g_demoFeatures.size()) +
-               " fitur — tekan ikon GG untuk menu\")\n\n";
+               " fitur - tekan ikon GG untuk menu\")\n\n";
         out += "while true do\n";
         out += "  if gg.isVisible(true) then\n";
         out += "    gg.setVisible(false)\n";
@@ -1367,7 +1371,7 @@ static std::string BuildDemoLuaScript(const std::string &projectName, int target
         out += "      else options[i] = \"[OFF] \" .. it.label end\n";
         out += "    end\n";
         out += "    options[#options + 1] = \"EXIT\"\n";
-        out += "    local c = gg.choice(options, nil, \"ModMenu_" + projectName + " — Game Guardian\")\n";
+        out += "    local c = gg.choice(options, nil, \"ModMenu_" + projectName + " - Game Guardian\")\n";
         out += "    if c == nil or c == #options then\n";
         out += "      gg.toast(\"ModMenu_" + projectName + ": keluar\")\n";
         out += "      break\n";
@@ -1382,7 +1386,7 @@ static std::string BuildDemoLuaScript(const std::string &projectName, int target
         return out;
     }
     out += "-- Target: tool ini (binding tool.*). Script ini mendefinisikan\n";
-    out += "-- tabel global `menu` — toggle memanggil tool.patch* /\n";
+    out += "-- tabel global `menu` - toggle memanggil tool.patch* /\n";
     out += "-- tool.restorePatch saat dijalankan di tab Lua.\n\n";
     out += "menu = {\n";
     for (auto &f : g_demoFeatures)
@@ -1409,7 +1413,7 @@ void DrawGeneratorTab()
     ImGui::Text("Features (contoh): %zu", g_demoFeatures.size());
     for (auto &f : g_demoFeatures)
         ImGui::BulletText("%s @ %s (%s)", f.displayName.c_str(), f.offsetHex.c_str(), f.patchKind.c_str());
-    ImGui::TextWrapped("Generate di sini hanya CONTOH — tambah fitur contoh "
+    ImGui::TextWrapped("Generate di sini hanya CONTOH - tambah fitur contoh "
                        "dengan tombol di bawah, lalu Generate.");
     // T16 (lanjutan): karena "Add to Mod Menu" demo dinonaktifkan, fitur
     // contoh ditambahkan dari sini — satu tombol, idempotent.
@@ -1423,7 +1427,7 @@ void DrawGeneratorTab()
         g_generatedKind = 0;
         if (g_demoFeatures.empty())
         {
-            g_generatedText = "// (demo) Belum ada fitur — tambah dulu dari tab Tools.";
+            g_generatedText = "// (demo) Belum ada fitur - tambah dulu dari tab Tools.";
             g_generatedReady = true;
         }
         else
@@ -1438,7 +1442,7 @@ void DrawGeneratorTab()
         g_generatedKind = 1;
         if (g_demoFeatures.empty())
         {
-            g_generatedText = "-- (demo) Belum ada fitur — tambah dulu dari tab Tools.";
+            g_generatedText = "-- (demo) Belum ada fitur - tambah dulu dari tab Tools.";
             g_generatedReady = true;
         }
         else
@@ -1461,7 +1465,7 @@ void DrawGeneratorTab()
         strncpy(genBuf, g_generatedText.c_str(), sizeof(genBuf) - 1);
         // G23: penanda bila preview terpotong di 8192 karakter.
         if (g_generatedText.size() >= sizeof(genBuf) - 1)
-            ImGui::TextDisabled("… (preview terpotong: %zu karakter, tampil %zu pertama; "
+            ImGui::TextWrapped("... (preview terpotong: %zu karakter, tampil %zu pertama; "
                                 "Copy menyalin teks lengkap)",
                                 g_generatedText.size(), sizeof(genBuf) - 1);
         ImGui::InputTextMultiline("##demoGenerated", genBuf, sizeof(genBuf),
@@ -1475,7 +1479,7 @@ void DrawGeneratorTab()
         {
             demoCopyStatus = ModMenuGenerator::CopyToClipboard(g_generatedText)
                                  ? "Disalin ke clipboard."
-                                 : "Copy gagal (butuh Java bridge — buka aplikasi Libtool sendiri).";
+                                 : "Copy gagal (butuh Java bridge - buka aplikasi Libtool sendiri).";
         }
         if (!demoCopyStatus.empty())
         {
@@ -1494,7 +1498,7 @@ void DrawGeneratorTab()
             std::string outPath;
             demoExportStatus = ModMenuGenerator::ExportText(fileName, g_generatedText, outPath)
                                    ? ("Tersimpan (contoh): " + outPath)
-                                   : "Export gagal — file tidak ditulis (butuh Java bridge). "
+                                   : "Export gagal - file tidak ditulis (butuh Java bridge). "
                                      "Pakai Copy sebagai alternatif.";
         }
         if (!demoExportStatus.empty())
@@ -1679,7 +1683,7 @@ void DrawLuaTab()
 {
     EnsureDemoLua();
     static char scriptBuf[4096] =
-        "-- Demo Lua — script ini mendefinisikan tabel `menu` (tampil di bawah)\n"
+        "-- Demo Lua - script ini mendefinisikan tabel `menu` (tampil di bawah)\n"
         "menu = {\n"
         "  { type = \"toggle\", label = \"God Mode\", value = false,\n"
         "    onToggle = function(on) tool.log(\"God Mode \" .. (on and \"ON\" or \"OFF\")) end },\n"
@@ -1689,7 +1693,7 @@ void DrawLuaTab()
         "    onChange = function(v) tool.log(\"Time Scale: \" .. v) end },\n"
         "}\n"
         "tool.log(\"hello dari demo Lua\")\n";
-    ImGui::TextWrapped("Demo Lua 5.4.7 — hanya tool.log. tool.findClass / "
+    ImGui::TextWrapped("Demo Lua 5.4.7 - hanya tool.log. tool.findClass / "
                        "tool.call / tool.patchReturnTrue butuh game.");
     ImGui::InputTextMultiline("##demoLuaScript", scriptBuf, sizeof(scriptBuf),
                               ImVec2(-1, ImGui::GetContentRegionAvail().y * 0.5f));
@@ -1719,7 +1723,7 @@ void DrawLuaTab()
     if (ImGui::Button("Clear output", ImVec2(140, 0)))
         g_demoLuaOut.clear();
     ImGui::SameLine();
-    ImGui::TextDisabled("(script hanya di memori — tidak disimpan ke file di demo)");
+    ImGui::TextWrapped("(script hanya di memori - tidak disimpan ke file di demo)");
     ImGui::Separator();
     ImGui::TextUnformatted(g_demoLuaOut.c_str());
     // G16: seksi "Jalankan script dari file" (cermin tab Lua inject,
@@ -1816,49 +1820,10 @@ void DrawLuaTab()
             }
         }
     }
-    // G16: panel "Generate Script dari Patch Tools" (cermin tab Lua inject,
-    // Main.cpp:1048-1079) — dari fitur demo tab Generator, bukan dari
-    // patch game (tidak ada di demo).
-    ImGui::SeparatorText("Generate Script dari Patch Tools (demo)");
-    ImGui::Text("Patch: %zu (fitur contoh dari tab Generator)", g_demoFeatures.size());
-    static int demoGenTarget = 0;
-    const char *demoGenTargets[] = {"Tool ini (tool.*)", "Game Guardian (gg.*)"};
-    ImGui::Combo("Target (demo)", &demoGenTarget, demoGenTargets, 2);
-    static std::string demoGenPreview, demoGenStatus;
-    if (ImGui::Button("Generate Lua Script (demo)"))
-    {
-        if (g_demoFeatures.empty())
-        {
-            demoGenPreview.clear();
-            demoGenStatus = "Belum ada fitur — tambah dulu di tab Generator.";
-        }
-        else
-        {
-            demoGenPreview = BuildDemoLuaScript("DemoModMenu", demoGenTarget);
-            demoGenStatus = "Siap (contoh).";
-        }
-    }
-    if (!demoGenPreview.empty())
-    {
-        ImGui::InputTextMultiline("##demoLuaGenPreview", demoGenPreview.data(),
-                                  demoGenPreview.size() + 1, ImVec2(-1, 200),
-                                  ImGuiInputTextFlags_ReadOnly);
-        if (ImGui::Button("Copy##demoLuaGen"))
-            demoGenStatus = ModMenuGenerator::CopyToClipboard(demoGenPreview)
-                                ? "Disalin."
-                                : "Copy gagal (butuh Java bridge).";
-        ImGui::SameLine();
-        if (ImGui::Button("Export##demoLuaGen"))
-        {
-            std::string outPath;
-            std::string fileName = demoGenTarget == 1 ? "Demo_DemoModMenu_gg.lua" : "Demo_DemoModMenu.lua";
-            demoGenStatus = ModMenuGenerator::ExportText(fileName, demoGenPreview, outPath)
-                                ? ("Tersimpan (contoh): " + outPath)
-                                : "Export gagal — file tidak ditulis (butuh Java bridge).";
-        }
-    }
-    if (!demoGenStatus.empty())
-        ImGui::TextWrapped("%s", demoGenStatus.c_str());
+    // G16: panel "Generate Script dari Patch Tools" (cermin tab Lua inject)
+    // (D4, fix round 3): panel generate di tab Lua demo dihapus — generate
+    // contoh ada di tab Generator (demo), satu tempat.
+    ImGui::TextWrapped("Generate script contoh ada di tab Generator (demo).");
 }
 
 // ------------------------------------------------------------------
@@ -1866,7 +1831,7 @@ void DrawLuaTab()
 // ------------------------------------------------------------------
 void DrawAiTab()
 {
-    ImGui::TextWrapped("Demo AI Agent — UI contoh. Discover Models mengisi "
+    ImGui::TextWrapped("Demo AI Agent - UI contoh. Discover Models mengisi "
                        "model contoh; Run agent TIDAK dijalankan di demo.");
     // (AUDIT-OPENCODE P0-1, 30 Nov 16:34 WIB): combo Provider lama
     // {"opencode (default)", "Custom OpenAI-compatible", "Local server"}
@@ -1901,9 +1866,9 @@ void DrawAiTab()
             ImGui::TextWrapped("Installer: %s", instStatus.c_str());
     }
     if (installUnavailable)
-        ImGui::TextWrapped("Install tidak tersedia di proses ini — buka aplikasi Libtool "
+        ImGui::TextWrapped("Install tidak tersedia di proses ini - buka aplikasi Libtool "
                            "sendiri untuk mengunduh (mode inject tidak punya Java bridge).");
-    ImGui::TextDisabled("Binary tersimpan di folder aplikasi; untuk mode inject, salin manual "
+    ImGui::TextWrapped("Binary tersimpan di folder aplikasi; untuk mode inject, salin manual "
                         "ke folder data game (lihat DESIGN.md).");
     ImGui::Separator();
     if (ImGui::Button("Discover Models"))
@@ -1926,18 +1891,18 @@ void DrawAiTab()
     }
     else
     {
-        ImGui::TextDisabled("No models yet — press Discover Models.");
+        ImGui::TextDisabled("No models yet - press Discover Models.");
     }
     // A13: input manual "Model (ketik)" seperti tab asli (Main.cpp:1319).
     ImGui::InputText("Model (ketik)", demoModelBuf, sizeof(demoModelBuf));
-    ImGui::TextDisabled("Pilih dari Discover Models, atau ketik id model langsung (contoh).");
+    ImGui::TextWrapped("Pilih dari Discover Models, atau ketik id model langsung (contoh).");
     ImGui::Separator();
     // --- Thinking + AGENTS.md picker (REDESIGN §9.2, demo) ---
     // Thinking: state demo lokal, default Medium (cermin tab AI asli).
     static int demoThinking = 2;
     const char *demoThinkingLevels[] = {"Off", "Low", "Medium", "High"};
     ImGui::Combo("Thinking", &demoThinking, demoThinkingLevels, 4);
-    ImGui::TextDisabled("Reasoning effort (contoh — tidak diteruskan ke mana pun di demo).");
+    ImGui::TextWrapped("Reasoning effort (contoh - tidak diteruskan ke mana pun di demo).");
     // AGENTS.md picker ASLI (bukan simulasi): SAF picker via Java bridge,
     // sama seperti tab AI asli. Hasilnya kembali lewat JNI
     // SetAgentsMdPath() dan dibaca di sini dari memori saja
@@ -1950,7 +1915,7 @@ void DrawAiTab()
             demoAgentsMdPath = picked;
     }
     ImGui::Text("AGENTS.md (demo)");
-    ImGui::TextWrapped("File: %s", demoAgentsMdPath.empty() ? "(belum dipilih — contoh: agents-md/AGENTS.md)"
+    ImGui::TextWrapped("File: %s", demoAgentsMdPath.empty() ? "(belum dipilih - contoh: agents-md/AGENTS.md)"
                                                              : demoAgentsMdPath.c_str());
     if (ImGui::Button("Pilih file agents.md"))
     {
@@ -1966,9 +1931,9 @@ void DrawAiTab()
     // --- Providers demo (ala screenshot OpenCode) ---
     // Provider contoh statis — tidak ada yang disimpan.
     ImGui::SeparatorText("Providers (demo)");
-    ImGui::BulletText("HideAi — OpenAI-compatible");
+    ImGui::BulletText("HideAi - OpenAI-compatible");
     ImGui::TextDisabled("  https://api.hideai.example/v1");
-    ImGui::TextDisabled("  API key: •••• (contoh, key tidak disimpan)");
+    ImGui::TextDisabled("  API key: **** (contoh, key tidak disimpan)");
     {
         // Model picker demo: model ditampilkan sebagai "Provider/model".
         static int demoProviderModelSel = 0;
@@ -1980,7 +1945,7 @@ void DrawAiTab()
     // Dialog demo: TIDAK MENYIMPAN apa pun — Save hanya menutup dialog.
     if (ImGui::BeginPopupModal("DemoAddCustomProvider", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
     {
-        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Demo — tidak disimpan");
+        ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.2f, 1.0f), "Demo - tidak disimpan");
         ImGui::TextWrapped("Provider yang ditambahkan di sini hanya contoh dan hilang "
                            "saat dialog ditutup.");
         static char demoProvName[128] = "";
@@ -1995,7 +1960,7 @@ void DrawAiTab()
         ImGui::Combo("Type", &demoProvType, demoProvTypes, 2);
         ImGui::InputText("Base URL", demoProvUrl, sizeof(demoProvUrl));
         ImGui::InputText("API key", demoProvKey, sizeof(demoProvKey), ImGuiInputTextFlags_Password);
-        ImGui::TextDisabled("API key opsional — tidak disimpan di demo.");
+        ImGui::TextDisabled("API key opsional - tidak disimpan di demo.");
         ImGui::Separator();
         ImGui::Text("Models");
         if (ImGui::Button("Fetch from endpoint (demo)"))

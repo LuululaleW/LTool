@@ -59,14 +59,14 @@ const Preset kPresets[] = {
      PatchKind::ReturnFloat, 0, 2.0},
     {"bool-true", "Return True (generic)",
      "Tebakan generik: method bool Is/Has/Can kemungkinan besar "
-     "adalah cek kondisi — return true.",
+     "adalah cek kondisi - return true.",
      PatchKind::ReturnTrue, 0, 0.0},
     {"int-max", "Return 999999 (generic)",
      "Tebakan generik: getter angka kemungkinan besar adalah jumlah/"
-     "level — return 999999.",
+     "level - return 999999.",
      PatchKind::ReturnInt, 999999, 0.0},
     {"string-empty", "Return Empty String (generic)",
-     "Tebakan generik: getter string — return null. Hati-hati, bisa "
+     "Tebakan generik: getter string - return null. Hati-hati, bisa "
      "crash bila method pemanggil tidak cek null.",
      PatchKind::ReturnStringEmpty, 0, 0.0},
     {"ret-only", "Skip Method (generic)",
@@ -166,32 +166,32 @@ std::vector<PresetMatch> Detect(MethodInfo *method)
     if (name == "purchasebyid" || Contains(name, "purchasebyid"))
     {
         AddMatch(out, "purchase-by-id", 100,
-                 "Nama persis PurchaseById — beli item dengan id produk.");
+                 "Nama persis PurchaseById - beli item dengan id produk.");
     }
     else if (Contains(name, "purchaseproduct") || Contains(name, "buyproduct") || Contains(name, "buyitem") ||
              Contains(name, "purchaseitem"))
     {
         AddMatch(out, "purchase-by-id", oneStringParam ? 90 : 72,
                  oneStringParam ? "Beli produk (1 param String = id produk)."
-                                : "Beli produk — param bukan 1 String, periksa dulu.");
+                                : "Beli produk - param bukan 1 String, periksa dulu.");
     }
     else if (Contains(name, "purchase") || Contains(name, "buy"))
     {
         AddMatch(out, "purchase-by-id", (oneStringParam && retBool) ? 80 : 60,
-                 "Nama mengandung Purchase/Buy — kemungkinan pembelian.");
+                 "Nama mengandung Purchase/Buy - kemungkinan pembelian.");
     }
 
     // ---- 2. Unlock / premium ----
     if (Contains(name, "unlockall") || StartsWith(name, "unlock"))
     {
         AddMatch(out, "unlock-all", Contains(name, "unlockall") ? 92 : 85,
-                 "Nama Unlock* — buka konten terkunci.");
+                 "Nama Unlock* - buka konten terkunci.");
     }
     if (Contains(name, "islocked") || Contains(name, "ispremium") || Contains(name, "haspremium") ||
         Contains(name, "getispremium") || Contains(name, "isunlocked"))
     {
         AddMatch(out, "unlock-check", retBool ? 85 : 65,
-                 "Cek premium/kunci — anggap sudah terbuka.");
+                 "Cek premium/kunci - anggap sudah terbuka.");
     }
 
     // ---- 3. Currency ----
@@ -204,7 +204,7 @@ std::vector<PresetMatch> Detect(MethodInfo *method)
              Contains(name, "getgold") || Contains(name, "getmoney") || Contains(name, "getbalance"))
     {
         AddMatch(out, "currency-get", retInt ? 78 : 60,
-                 "Getter mata uang — saldo terbaca maksimal.");
+                 "Getter mata uang - saldo terbaca maksimal.");
     }
 
     // ---- 4. God mode / health ----
@@ -214,38 +214,38 @@ std::vector<PresetMatch> Detect(MethodInfo *method)
         // tidak cocok; di sini tetap ReturnInt bila int, dan skor
         // penuh hanya bila tipe angka.
         AddMatch(out, "god-health", (retInt || retFloat) ? 82 : 55,
-                 "Getter health — selalu terbaca maksimal.");
+                 "Getter health - selalu terbaca maksimal.");
     }
     if (Contains(name, "takedamage") || Contains(name, "applydamage") || Contains(name, "damage"))
     {
         AddMatch(out, "god-nodamage", retVoid ? 85 : 60,
-                 "Method damage — dilewati agar tidak kena damage.");
+                 "Method damage - dilewati agar tidak kena damage.");
     }
     if (Contains(name, "godmode") || Contains(name, "isgodmode") || Contains(name, "isinvincible") ||
         Contains(name, "invincible"))
     {
         AddMatch(out, "bool-true", retBool ? 85 : 55,
-                 "God mode / invincible — aktifkan.");
+                 "God mode / invincible - aktifkan.");
     }
 
     // ---- 5. Ads ----
     if (Contains(name, "showad") || Contains(name, "showinterstitial") || Contains(name, "showrewarded") ||
         Contains(name, "showrewardedad"))
     {
-        AddMatch(out, "ads-hide", retVoid ? 88 : 65, "Tampilkan iklan — dilewati.");
+        AddMatch(out, "ads-hide", retVoid ? 88 : 65, "Tampilkan iklan - dilewati.");
     }
     if (Contains(name, "isadloaded") || Contains(name, "isadready") || Contains(name, "shouldshowad") ||
         Contains(name, "canShowAd") || Contains(name, "canshowad"))
     {
         AddMatch(out, "ads-block", retBool ? 85 : 60,
-                 "Cek ketersediaan iklan — jawab tidak tersedia.");
+                 "Cek ketersediaan iklan - jawab tidak tersedia.");
     }
 
     // ---- 6. Speed (timeScale) ----
     if (name == "get_timescale" || Contains(name, "get_timescale"))
     {
         AddMatch(out, "speed-2x", retFloat ? 92 : 65,
-                 "Getter timeScale — percepat game 2x.");
+                 "Getter timeScale - percepat game 2x.");
     }
     else if (Contains(name, "timescale"))
     {
@@ -256,19 +256,19 @@ std::vector<PresetMatch> Detect(MethodInfo *method)
     if (retBool && (StartsWith(name, "is") || StartsWith(name, "has") || StartsWith(name, "can") ||
                     StartsWith(name, "get")))
     {
-        AddMatch(out, "bool-true", 40, "Getter bool Is/Has/Can — tebakan generik.");
+        AddMatch(out, "bool-true", 40, "Getter bool Is/Has/Can - tebakan generik.");
     }
     if (retInt && StartsWith(name, "get"))
     {
-        AddMatch(out, "int-max", 30, "Getter angka — tebakan generik.");
+        AddMatch(out, "int-max", 30, "Getter angka - tebakan generik.");
     }
     if (retString && StartsWith(name, "get"))
     {
-        AddMatch(out, "string-empty", 30, "Getter string — tebakan generik.");
+        AddMatch(out, "string-empty", 30, "Getter string - tebakan generik.");
     }
     if (retVoid)
     {
-        AddMatch(out, "ret-only", 25, "Method void — tebakan generik, dilewati.");
+        AddMatch(out, "ret-only", 25, "Method void - tebakan generik, dilewati.");
     }
 
     std::sort(out.begin(), out.end(),

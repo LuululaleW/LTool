@@ -110,7 +110,7 @@ bool RestoreBackup(size_t index, std::string &status)
     if (!ParseOffsetHex(b.offsetHex, offset))
     {
         status = "Offset backup tidak bisa diparse: " + b.offsetHex +
-                 " — kemungkinan backup ini menyimpan alamat absolut (dladdr gagal saat dibuat). "
+                 " - kemungkinan backup ini menyimpan alamat absolut (dladdr gagal saat dibuat). "
                  "Restore dibatalkan supaya tidak menulis ke alamat salah.";
         return false;
     }
@@ -118,7 +118,7 @@ bool RestoreBackup(size_t index, std::string &status)
     MemoryPatch patch = MemoryPatch::createWithHex(b.libName.c_str(), offset, b.originalHex);
     if (!patch.isValid())
     {
-        status = "MemoryPatch tidak valid untuk " + b.displayName + " — lib mungkin belum termuat.";
+        status = "MemoryPatch tidak valid untuk " + b.displayName + " - lib mungkin belum termuat.";
         return false;
     }
     if (!patch.Modify())
@@ -129,7 +129,7 @@ bool RestoreBackup(size_t index, std::string &status)
     // Verifikasi: baca kembali byte saat ini.
     std::string now = patch.get_CurrBytes();
     status = "Dipulihkan: " + b.displayName + " (" + b.offsetHex + "). Byte sekarang: " + now +
-             " — bandingkan dengan byte asli " + b.originalHex + ".";
+             " - bandingkan dengan byte asli " + b.originalHex + ".";
     return true;
 }
 
@@ -201,9 +201,9 @@ bool LoadFromFile()
 
 void DrawBackupsPanel()
 {
-    ImGui::Text("Backups (%zu) — cadangan byte asli tiap patch di generator.", g_backups.size());
+    ImGui::TextWrapped("Backups (%zu) - cadangan byte asli tiap patch di generator.", g_backups.size());
     ImGui::TextWrapped("Restore menulis byte ASLI kembali ke alamat patch. Bila game sudah "
-                       "memuat ulang code / method sudah di-hook, restore bisa tidak berpengaruh — "
+                       "memuat ulang code / method sudah di-hook, restore bisa tidak berpengaruh - "
                        "cek byte saat ini setelah restore.");
     static std::string statusText;
     if (ImGui::Button("Simpan semua fitur generator"))
@@ -227,7 +227,7 @@ void DrawBackupsPanel()
         ImGui::TextWrapped("%s", statusText.c_str());
     if (g_backups.empty())
     {
-        ImGui::TextDisabled("Belum ada backup. Backup dibuat otomatis tiap kali \"Add to Mod Menu\" "
+        ImGui::TextWrapped("Belum ada backup. Backup dibuat otomatis tiap kali \"Add to Mod Menu\" "
                             "ditekan dari panel analisis / Strings / Inspector.");
         return;
     }

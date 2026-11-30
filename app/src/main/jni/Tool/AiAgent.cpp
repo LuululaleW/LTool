@@ -399,7 +399,7 @@ namespace AiAgent
         else
         {
             firstError = "opencode binary not found/executable at: " + bin +
-                         " — use Install/Download in the AI Agent tab first.";
+                         " - use Install/Download in the AI Agent tab first.";
         }
         // (b) opencode.json in the working dir (custom providers
         // declared there also surface here, no typing needed).
@@ -461,7 +461,7 @@ namespace AiAgent
         // menghasilkan "/v1", jadi cek kosong harus di sini.
         if (StripTrailingSlash(baseUrl).empty())
         {
-            g_lastDiscoverError = "baseUrl is empty — set the server URL first.";
+            g_lastDiscoverError = "baseUrl is empty - set the server URL first.";
             return ids;
         }
         // (AUDIT-OPENCODE P0-2): normalisasi dulu — tanpa /v1, server
@@ -552,10 +552,10 @@ namespace AiAgent
         std::string bin = EffectiveOpencodePath(cfg);
         if (!FileExecutable(bin))
             return "ERROR: opencode binary not installed at " + bin +
-                   " — use Install/Download in the AI Agent tab first.";
+                   " - use Install/Download in the AI Agent tab first.";
         std::string useModel = model.empty() ? cfg.model : model;
         if (useModel.empty())
-            return "ERROR: no model selected — run Discover Models first.";
+            return "ERROR: no model selected - run Discover Models first.";
         // Model dari provider custom ("<provider>/<model>"): key provider
         // itu diteruskan sebagai env LIBTOOL_AI_API_KEY (in-memory, tidak
         // pernah ditulis ke file/log). BATASAN YANG DIKETAHUI: key sempat

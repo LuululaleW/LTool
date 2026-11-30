@@ -259,7 +259,7 @@ namespace Tool
             return;
         if (patched.empty())
         {
-            ImGui::TextDisabled("— No active patch yet.");
+            ImGui::TextDisabled("- No active patch yet.");
             return;
         }
         static std::string patchNote;
@@ -318,7 +318,7 @@ namespace Tool
             if (ImGui::SmallButton("Copy"))
             {
                 ImGui::SetClipboardText(patchSummary(method).c_str());
-                patchNote = "Patch disalin (clipboard HP belum terverifikasi — tempel untuk memeriksa).";
+                patchNote = "Patch disalin (clipboard HP belum terverifikasi - tempel untuk memeriksa).";
             }
             ImGui::PopID();
         }
@@ -332,7 +332,7 @@ namespace Tool
                 all += patchSummary(method);
             }
             ImGui::SetClipboardText(all.c_str());
-            patchNote = "Semua patch disalin (clipboard HP belum terverifikasi — tempel untuk memeriksa).";
+            patchNote = "Semua patch disalin (clipboard HP belum terverifikasi - tempel untuk memeriksa).";
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Clear all"))
@@ -509,7 +509,7 @@ namespace Tool
             else
             {
                 st.phase = DumpState::Phase::Failed;
-                st.error = "file dump tidak tertulis — il2cpp belum siap atau export dump hilang "
+                st.error = "file dump tidak tertulis - il2cpp belum siap atau export dump hilang "
                            "(lihat logcat).";
             }
         }
@@ -531,7 +531,7 @@ namespace Tool
         else if (st.phase == DumpState::Phase::Done)
         {
             ImGui::Text("Dump selesai.");
-            ImGui::Text("File: %s", st.path.c_str());
+            ImGui::TextWrapped("File: %s", st.path.c_str());
             if (st.imageCount > 0)
             {
                 ImGui::Text("Ukuran: %s | %zu class | %d image", FormatBytes(st.fileBytes).c_str(),
@@ -548,7 +548,7 @@ namespace Tool
             if (ImGui::Button("Copy path"))
             {
                 ImGui::SetClipboardText(st.path.c_str());
-                st.copyNote = "Path disalin (clipboard HP belum terverifikasi — tempel untuk memeriksa).";
+                st.copyNote = "Path disalin (clipboard HP belum terverifikasi - tempel untuk memeriksa).";
             }
             if (!st.copyNote.empty())
             {
@@ -557,7 +557,9 @@ namespace Tool
         }
         else if (st.phase == DumpState::Phase::Failed)
         {
-            ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "Dump GAGAL: %s", st.error.c_str());
+            ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1, 0.3f, 0.3f, 1));
+            ImGui::TextWrapped("Dump GAGAL: %s", st.error.c_str());
+            ImGui::PopStyleColor();
         }
 
         if (st.phase == DumpState::Phase::Running)
@@ -565,7 +567,7 @@ namespace Tool
             ImGui::BeginDisabled();
             ImGui::Button("DUMP");
             ImGui::EndDisabled();
-            ImGui::TextDisabled("Dump sedang berjalan — tunggu selesai.");
+            ImGui::TextDisabled("Dump sedang berjalan - tunggu selesai.");
         }
         else if (ImGui::Button(st.phase == DumpState::Phase::Idle ? "DUMP" : "Dump lagi"))
         {
@@ -575,7 +577,7 @@ namespace Tool
             if (!Il2cpp::IsReady())
             {
                 st.phase = DumpState::Phase::Failed;
-                st.error = "il2cpp belum siap — buka dump saat game sudah jalan.";
+                st.error = "il2cpp belum siap - buka dump saat game sudah jalan.";
             }
             else
             {
@@ -585,7 +587,7 @@ namespace Tool
                 if (dataPath.empty() || pkg.empty())
                 {
                     st.phase = DumpState::Phase::Failed;
-                    st.error = "data path / package kosong — tidak bisa menentukan lokasi file.";
+                    st.error = "data path / package kosong - tidak bisa menentukan lokasi file.";
                 }
                 else
                 {
@@ -689,7 +691,7 @@ namespace Tool
         if (!cam || !WorldToScreenPoint || !WorldToScreenPoint->methodPointer || !IsNativeObjectAlive ||
             !IsNativeObjectAlive->methodPointer)
         {
-            ImGui::Text("GameObjects %zu (ESP unavailable: Camera/WorldToScreenPoint not found in this game)",
+            ImGui::TextWrapped("GameObjects %zu (ESP unavailable: Camera/WorldToScreenPoint not found in this game)",
                         GameObjects.size());
             return;
         }

@@ -144,7 +144,7 @@ std::vector<FieldRow> InspectObject(Il2CppObject *obj, Il2CppClass *klass)
         catch (...)
         {
             row.readable = false;
-            row.valueText = "(gagal baca — field mungkin tidak valid di game ini)";
+            row.valueText = "(gagal baca - field mungkin tidak valid di game ini)";
         }
         out.push_back(std::move(row));
     }
@@ -257,12 +257,12 @@ void DrawInspectorPanel()
     if (!g_targetObj || !g_targetClass)
     {
         ImGui::TextWrapped("Belum ada object yang dipilih. Pilih object dari Object Scanner "
-                           "(tombol \"Inspect\") — nilai live hanya ada di game yang sedang jalan, "
+                           "(tombol \"Inspect\") - nilai live hanya ada di game yang sedang jalan, "
                            "bukan di mode demo.");
         return;
     }
-    ImGui::Text("Object: %s", g_targetClass->getFullName().c_str());
-    ImGui::TextDisabled("Nilai dibaca saat panel dibuka; field bisa berubah tiap frame. "
+    ImGui::TextWrapped("Object: %s", g_targetClass->getFullName().c_str());
+    ImGui::TextWrapped("Nilai dibaca saat panel dibuka; field bisa berubah tiap frame. "
                         "Ubah nilai dulu lewat Call untuk uji, baru jadikan patch.");
     auto rows = InspectObject(g_targetObj, g_targetClass);
     if (rows.empty())
@@ -297,12 +297,24 @@ void DrawInspectorPanel()
                 if (!getter)
                 {
                     statusText = "Tidak ada getter get_" + row.name +
-                                 " di class ini — tidak bisa dibuatkan patch otomatis.";
+                                 " di class ini - tidak bisa dibuatkan patch otomatis.";
                 }
                 else
                 {
                     auto analyzed = AnalysisBridge::AnalyzeMethod(getter);
-                    if (!analyzed.suggestions.empty())
+                    if (analyzed.suggestions.size() > 1)
+                    {
+                        // (B1, fix round 3 — keputusan koordinator): jangan
+                        // pilih saran pertama diam-diam bila ada >1 saran,
+                        // karena nilai live tidak boleh dipetakan ke saran
+                        // yang salah. User memilih di Analisis / Opcode.
+                        // Picker dengan threading nilai live (opsi i audit)
+                        // = ronde berikutnya, bukan ronde ini.
+                        statusText = "Getter ini punya " +
+                                     std::to_string(analyzed.suggestions.size()) +
+                                     " saran patch - buka di tab Tools > Opcode / panel Analisis untuk memilih.";
+                    }
+                    else if (!analyzed.suggestions.empty())
                     {
                         // Pakai saran pertama, tapi TIMPA nilainya dengan
                         // nilai live yang terlihat di Inspector.
@@ -318,7 +330,7 @@ void DrawInspectorPanel()
                         else
                             s.patchValue = "";
                         s.reason = "Nilai live dari Inspector (" + row.valueText +
-                                   ") — saran, periksa dulu sebelum generate.";
+                                   ") - saran, periksa dulu sebelum generate.";
                         if (AnalysisBridge::AddToGenerator(analyzed, s, statusText))
                             Backups::SaveBackupForMethod(getter);
                     }
@@ -339,7 +351,7 @@ void DrawInspectorPanel()
         {
             statusText = SetFieldValueText(g_targetObj, g_targetClass, editField, editBuf)
                              ? ("Field " + editField + " diubah menjadi " + editBuf + ".")
-                             : ("Gagal mengubah " + editField + " — periksa format nilainya.");
+                             : ("Gagal mengubah " + editField + " - periksa format nilainya.");
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
@@ -359,7 +371,7 @@ void DrawStringsPanel()
     static std::string statusText;
     ImGui::TextWrapped("Cari string -> method kandidat yang memakainya -> langsung ke generator. "
                        "Hasil adalah KANDIDAT (nama metadata / byte mentah), bukan bukti method "
-                       "itu memakai string tersebut — string literal IL2CPP sering hanya ada di "
+                       "itu memakai string tersebut - string literal IL2CPP sering hanya ada di "
                        "metadata, bukan di kode.");
     ImGui::InputText("String yang dicari", queryBuf, sizeof(queryBuf));
     ImGui::InputText("Nama class (mis. StoreManager)", classBuf, sizeof(classBuf));
@@ -373,7 +385,7 @@ void DrawStringsPanel()
         }
         else if (classBuf[0] == '\0')
         {
-            statusText = "Isi dulu nama class — pencarian dibatasi ke method satu class.";
+            statusText = "Isi dulu nama class - pencarian dibatasi ke method satu class.";
         }
         else
         {
@@ -403,7 +415,15 @@ void DrawStringsPanel()
         if (ImGui::Button("Add to Mod Menu"))
         {
             auto analyzed = AnalysisBridge::AnalyzeMethod(h.method);
-            if (!analyzed.suggestions.empty())
+            if (analyzed.suggestions.size() > 1)
+            {
+                // (D3a, fix round 3): jangan pilih saran pertama
+                // diam-diam bila ada >1 saran — sama seperti panel
+                // Tracer (E23). User memilih di Analisis / Opcode.
+                statusText = "Method ini punya " + std::to_string(analyzed.suggestions.size()) +
+                             " saran patch - buka di tab Tools > Opcode / panel Analisis untuk memilih.";
+            }
+            else if (!analyzed.suggestions.empty())
             {
                 std::string st;
                 if (AnalysisBridge::AddToGenerator(analyzed, analyzed.suggestions.front(), st))
@@ -418,16 +438,13 @@ void DrawStringsPanel()
             }
             else
             {
-                statusText = "Method ini tidak punya saran patch — buka di tab Opcode untuk analisis manual.";
+                statusText = "Method ini tidak punya saran patch - buka di tab Opcode untuk analisis manual.";
             }
         }
         ImGui::SameLine();
-        if (ImGui::Button("Inspect class"))
-        {
-            // Inspector butuh object, bukan class — arahkan user ke
-            // Object Scanner untuk memilih instance-nya.
-            statusText = "Buka Object Scanner, cari class ini, lalu tekan Inspect pada salah satu object.";
-        }
+        // (D6a, fix round 3): tombol "Inspect class" dulu palsu — hanya
+        // mengisi statusText tanpa navigasi. Diganti teks petunjuk jujur.
+        ImGui::TextDisabled("Buka Object Scanner, cari class ini, lalu tekan Inspect pada salah satu object.");
         ImGui::PopID();
     }
 }

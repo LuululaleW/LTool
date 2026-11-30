@@ -183,11 +183,12 @@ void internalDrawMenu(int width, int height)
     // tetap game nyata yang harus terlihat. Di mode inject (keduanya
     // false) TIDAK ADA draw full-screen: luar jendela transparan,
     // game terlihat; jendela menu tetap punya WindowBg tema sendiri.
-    // Animasi background DI DALAM jendela menu belum dimungkinkan dari
-    // sini (rect jendela baru diketahui setelah menuAddress() jalan —
-    // follow-up: Main.cpp draw_thread bisa menggambar AnimatedBg ke
-    // draw list jendela setelah Begin). Border animasi di bawah tetap
-    // jalan di kedua mode (bukan background).
+    // Animasi background DI DALAM jendela menu digambar dari Main.cpp
+    // draw_thread (P0-1 fix round 3): AnimatedBg ke window draw list
+    // setelah Begin, terpotong di dalam rect jendela — dari sini rect
+    // jendela belum diketahui (baru ada setelah menuAddress() jalan),
+    // jadi gate di sini tetap hanya full-screen demo. Border animasi
+    // di bawah tetap jalan di kedua mode (bukan background).
     {
         ImGuiIO &io = ImGui::GetIO();
         const ImVec4 accent = ImGui::GetStyle().Colors[ImGuiCol_PlotLines];

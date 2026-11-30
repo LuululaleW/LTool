@@ -85,29 +85,99 @@ void SectionHeader(const char *title)
     ImGui::Separator();
 }
 
-bool SliderRowInt(const char *label, int *v, int vMin, int vMax, const char *fmt)
+bool SliderRowInt(const char *label, int *v, int vMin, int vMax, const char *fmt,
+                  float labelWidth, float valueWidth)
 {
-    // Label di kanan (ImGui menaruh label slider di kanan secara
-    // bawaan); nilai format tampil di dalam slider.
-    const float labelW = ImGui::CalcTextSize(label).x + ImGui::GetStyle().ItemSpacing.x;
-    ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - labelW));
+    ImGuiStyle &style = ImGui::GetStyle();
+    if (labelWidth <= 0.0f)
+    {
+        // Perilaku lama (tidak berubah): slider mengisi lebar di kiri
+        // label, label di kanan; nilai format tampil di dalam slider.
+        const float labelW = ImGui::CalcTextSize(label).x + style.ItemSpacing.x;
+        ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - labelW));
+        char id[96]{0};
+        std::snprintf(id, sizeof(id), "##slider_%s", label);
+        const bool changed = ImGui::SliderInt(id, v, vMin, vMax, fmt);
+        ImGui::SameLine(0.0f, style.ItemSpacing.x);
+        ImGui::Text("%s", label);
+        return changed;
+    }
+    // Varian kolom tetap (fix round 3, layout): [label | slider | nilai].
+    // Nilai TIDAK lagi tertulis di dalam slider (fmt ""): dengan nilai
+    // di tengah frame, teks menimpa tepi grab — separuh di atas grab
+    // lavender, separuh di atas frame gelap ("nilai di tengah" di
+    // screenshot HP). Nilai kini di kolom tetap rata kanan di kanan.
+    const float spacing = style.ItemSpacing.x;
+    const float startX = ImGui::GetCursorPosX();
+    const float avail = ImGui::GetContentRegionAvail().x;
+    float valW = valueWidth;
+    if (!(valW > 0.0f))
+    {
+        char maxBuf[64]{0};
+        std::snprintf(maxBuf, sizeof(maxBuf), fmt, vMax);
+        valW = ImGui::CalcTextSize(maxBuf).x;
+    }
+    const float sliderW = std::max(60.0f, avail - labelWidth - spacing - valW - spacing);
+    // Label rata kiri di kolom tetap, sejajar vertikal dengan slider
+    // (AlignTextToFramePadding = pola ImGui untuk teks di samping
+    // widget setinggi frame).
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%s", label);
+    ImGui::SameLine(0.0f, 0.0f);
+    ImGui::SetCursorPosX(startX + labelWidth + spacing);
+    ImGui::SetNextItemWidth(sliderW);
     char id[96]{0};
     std::snprintf(id, sizeof(id), "##slider_%s", label);
-    const bool changed = ImGui::SliderInt(id, v, vMin, vMax, fmt);
-    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x);
-    ImGui::Text("%s", label);
+    const bool changed = ImGui::SliderInt(id, v, vMin, vMax, "");
+    ImGui::SameLine(0.0f, spacing);
+    char valBuf[64]{0};
+    std::snprintf(valBuf, sizeof(valBuf), fmt, *v);
+    const float textW = ImGui::CalcTextSize(valBuf).x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (valW - textW));
+    ImGui::Text("%s", valBuf);
     return changed;
 }
 
-bool SliderRowFloat(const char *label, float *v, float vMin, float vMax, const char *fmt)
+bool SliderRowFloat(const char *label, float *v, float vMin, float vMax, const char *fmt,
+                    float labelWidth, float valueWidth)
 {
-    const float labelW = ImGui::CalcTextSize(label).x + ImGui::GetStyle().ItemSpacing.x;
-    ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - labelW));
+    ImGuiStyle &style = ImGui::GetStyle();
+    if (labelWidth <= 0.0f)
+    {
+        const float labelW = ImGui::CalcTextSize(label).x + style.ItemSpacing.x;
+        ImGui::SetNextItemWidth(std::max(60.0f, ImGui::GetContentRegionAvail().x - labelW));
+        char id[96]{0};
+        std::snprintf(id, sizeof(id), "##slider_%s", label);
+        const bool changed = ImGui::SliderFloat(id, v, vMin, vMax, fmt);
+        ImGui::SameLine(0.0f, style.ItemSpacing.x);
+        ImGui::Text("%s", label);
+        return changed;
+    }
+    const float spacing = style.ItemSpacing.x;
+    const float startX = ImGui::GetCursorPosX();
+    const float avail = ImGui::GetContentRegionAvail().x;
+    float valW = valueWidth;
+    if (!(valW > 0.0f))
+    {
+        char maxBuf[64]{0};
+        std::snprintf(maxBuf, sizeof(maxBuf), fmt, vMax);
+        valW = ImGui::CalcTextSize(maxBuf).x;
+    }
+    const float sliderW = std::max(60.0f, avail - labelWidth - spacing - valW - spacing);
+    ImGui::AlignTextToFramePadding();
+    ImGui::Text("%s", label);
+    ImGui::SameLine(0.0f, 0.0f);
+    ImGui::SetCursorPosX(startX + labelWidth + spacing);
+    ImGui::SetNextItemWidth(sliderW);
     char id[96]{0};
     std::snprintf(id, sizeof(id), "##slider_%s", label);
-    const bool changed = ImGui::SliderFloat(id, v, vMin, vMax, fmt);
-    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x);
-    ImGui::Text("%s", label);
+    const bool changed = ImGui::SliderFloat(id, v, vMin, vMax, "");
+    ImGui::SameLine(0.0f, spacing);
+    char valBuf[64]{0};
+    std::snprintf(valBuf, sizeof(valBuf), fmt, *v);
+    const float textW = ImGui::CalcTextSize(valBuf).x;
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (valW - textW));
+    ImGui::Text("%s", valBuf);
     return changed;
 }
 

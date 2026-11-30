@@ -90,16 +90,16 @@ std::vector<TraceHit> GetHits()
 void DrawTracerPanel()
 {
     // E12 (sisi Tracer.cpp): judul sendiri yang membedakan panel ini
-    // dari tab sidebar "Tracer" (Main.cpp — daftar method ter-hook +
+    // dari tab sidebar "Hooked Methods" (Main.cpp — daftar method ter-hook +
     // Quick Restore). Panel ini: daftar HIT + Add to Mod Menu.
-    ImGui::Text("Tracer — hit method (panel Analisis)");
+    ImGui::Text("Tracer - hit method (panel Analisis)");
     ImGui::TextWrapped("Method yang di-hook dan sudah terpanggil di game (diurutkan paling sering "
-                       "dulu). Hook dipasang dari tab Tools (\"Trace all\" / HookerView) — panel "
+                       "dulu). Hook dipasang dari tab Tools (\"Trace all\" / HookerView) - panel "
                        "ini hanya menampilkan hit-nya.");
     auto hits = GetHits();
     if (hits.empty())
     {
-        ImGui::TextDisabled("Belum ada method ter-trace yang terpanggil. Hook dulu satu method "
+        ImGui::TextWrapped("Belum ada method ter-trace yang terpanggil. Hook dulu satu method "
                             "di tab Tools, mainkan gamenya, lalu kembali ke sini.");
         return;
     }
@@ -121,7 +121,7 @@ void DrawTracerPanel()
             if (analyzed.suggestions.empty())
             {
                 hasPending = false;
-                statusText = "Method ini tidak punya saran patch — buka di tab Opcode untuk analisis manual.";
+                statusText = "Method ini tidak punya saran patch - buka di tab Opcode untuk analisis manual.";
             }
             else if (analyzed.suggestions.size() == 1)
             {
@@ -246,7 +246,7 @@ bool SetTimeScale(float value)
 
 void DrawSpeedPanel()
 {
-    ImGui::TextWrapped("Kecepatan game (UnityEngine.Time.timeScale). Mengubah SEMUA gameplay — "
+    ImGui::TextWrapped("Kecepatan game (UnityEngine.Time.timeScale). Mengubah SEMUA gameplay - "
                        "kembalikan ke 1.0x bila game terasa aneh.");
     static float scale = 1.0f;
     static bool loaded = false;
@@ -260,16 +260,16 @@ void DrawSpeedPanel()
         // beri tahu user di mana posisinya, dan sediakan coba lagi
         // manual bila 5 percobaan sudah habis.
         wasUnavailable = true;
-        ImGui::TextDisabled("UnityEngine.Time tidak ada di game ini — Speed tidak tersedia.");
+        ImGui::TextWrapped("UnityEngine.Time tidak ada di game ini - Speed tidak tersedia.");
         if (g_timeRetryCount >= 5)
         {
-            ImGui::TextDisabled("Pencarian berhenti setelah 5 percobaan (class belum siap saat game dibuka).");
+            ImGui::TextWrapped("Pencarian berhenti setelah 5 percobaan (class belum siap saat game dibuka).");
             if (ImGui::Button("Coba lagi cari UnityEngine.Time"))
                 ResetTimeClass();
         }
         else
         {
-            ImGui::TextDisabled("Mencari UnityEngine.Time... (percobaan %d/5, coba lagi otomatis tiap >=5 detik).",
+            ImGui::TextWrapped("Mencari UnityEngine.Time... (percobaan %d/5, coba lagi otomatis tiap >=5 detik).",
                                 g_timeRetryCount);
         }
         return;

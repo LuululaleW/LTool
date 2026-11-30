@@ -497,14 +497,32 @@ void Apply(ImGuiStyle &style, Preset preset)
     c[ImGuiCol_TitleBgCollapsed] = panel;
     c[ImGuiCol_MenuBarBg] = panel;
     // Scrollbar: accent-tinted grab on a dark track, big enough to drag.
+    // (fix round 3, layout+warna: grab 0.55 -> 0.70 — di screenshot HP
+    // konten yang terpotong di bawah ("Render..." setengah kelihatan)
+    // nyaris tanpa indikasi scroll; grab yang lebih tegas menandai bahwa
+    // tab bisa di-scroll. Hover/active tidak berubah.)
     c[ImGuiCol_ScrollbarBg] = Hex(p.bg, 1.0f);
-    c[ImGuiCol_ScrollbarGrab] = ImVec4(accent.x, accent.y, accent.z, 0.55f);
+    c[ImGuiCol_ScrollbarGrab] = ImVec4(accent.x, accent.y, accent.z, 0.70f);
     c[ImGuiCol_ScrollbarGrabHovered] = ImVec4(accent.x, accent.y, accent.z, 0.80f);
     c[ImGuiCol_ScrollbarGrabActive] = accent;
     // Checkboxes / radio: bright accent when on.
     c[ImGuiCol_CheckMark] = lavender;
-    c[ImGuiCol_SliderGrab] = accent;
-    c[ImGuiCol_SliderGrabActive] = accentDeep;
+    // (fix round 3, layout+warna — nilai slider tertulis DI DALAM frame
+    // slider oleh ImGui, tepat di atas grab: teks terang di atas grab
+    // aksen terang hanya 1,00-2,75:1 di 10 dari 12 preset (terukur
+    // programatik, WCAG — lihat laporan workstream) — di screenshot HP
+    // "5 / 10" separuh hilang di atas grab lavender. Grab digelapkan 50%
+    // (teks/grab kini 3,58-11,27:1 di semua preset) supaya nilai tetap
+    // terbaca di semua slider mentah (ESP / Tracer / demo); slider
+    // Settings memindahkan nilai ke luar frame lewat Layout::SliderRowInt,
+    // jadi ini jaring pengaman, bukan satu-satunya perbaikan. Grab aktif
+    // lebih gelap lagi (60%) = state tekan. Trade-off yang dicatat:
+    // grab/frame turun ke ~1,5:1 di Neon Bubbles + Retro Synthwave —
+    // handle tetap terbaca sebagai blok di dalam frame yang kini
+    // ber-border (FrameBorderSize di bawah), dan posisinya tetap jelas
+    // dari letak bloknya.)
+    c[ImGuiCol_SliderGrab] = Hex(Darken(p.accent, 0.50f));
+    c[ImGuiCol_SliderGrabActive] = Hex(Darken(p.accent, 0.60f));
     // Buttons: raised card base, accent wash on hover, deep accent pressed.
     // Gold (accent2) is NOT a button fill — it stays a sparing highlight.
     // Fix round 2 (§14): hover/active washes thinned (0.35 -> 0.30,
@@ -573,7 +591,16 @@ void Apply(ImGuiStyle &style, Preset preset)
     style.WindowBorderSize = 3.0f;
     style.ChildBorderSize = 2.0f;
     style.PopupBorderSize = 2.0f;
-    style.FrameBorderSize = 0.0f;
+    // (fix round 3, layout+warna: frame 0.0 -> 2.0 — kontras frame vs
+    // windowBg terukur hanya 1,00-1,15:1 di SEMUA 12 preset, jadi field
+    // input / combo / slider praktis tidak punya tepi yang terlihat: di
+    // screenshot HP field "Model (ketik)" nyaris tak kelihatan dan frame
+    // combo "Medium / Thinking" hanya samar. Border 2px warna aksen
+    // (sama dengan Child/Popup, dan rasio border vs windowBg sudah
+    // >= 3,0:1 di §14.3 kecuali dua pengecualian yang didokumentasikan)
+    // memberi tiap kontrol tepi yang jelas tanpa mengubah warna isi.
+    // Hacker Matrix tetap tanpa border (borderAlpha 0.0 — by design).)
+    style.FrameBorderSize = 2.0f;
     style.TabBorderSize = 0.0f;
 
     // Base spacing (scaled later by ApplyTouchSizing / ScaleAllSizes).

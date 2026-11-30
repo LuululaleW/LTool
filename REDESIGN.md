@@ -1456,6 +1456,84 @@ identik (0 mismatch), "ALL CHECKS PASS". `Main.cpp` tidak diedit dan tidak
 dicek (bukan wewenang). Belum terverifikasi tanpa HP: semua poin §14.9,
 plus apakah tema tersimpan antar-restart (milik workstream persistensi).
 
+### 14.11 Addendum fix round 3 (30 Nov ~18:30 WIB) — kontras slider, frame, border RGB
+
+Pemicu: screenshot HP user di mode inject (Alto's Adventure) — slider
+ungu muda hampir tak terbaca, field "Model (ketik)" nyaris tanpa tepi,
+border RGB jendela kuning-hijau (hue ~78, #B7E055) di sekeliling jendela
+ungu (aksen hue ~255): Δhue ~177°, nyaris komplementer sempurna,
+kontras 5,49:1 — jadi elemen paling mencolok di layar, melanggar
+§14.1 (hue jenuh tidak boleh jadi frame). Di screenshot lain border
+sudah ungu-magenta: hue border RGB berubah tiap detik, tidak pernah
+selaras dengan tema.
+
+Perubahan (Theme.cpp / AnimatedBg.cpp / Layout.h/.cpp / Main.cpp):
+
+- **A1 — Slider grab digelapkan** (`Theme.cpp:524-525`): `SliderGrab =
+  Darken(accent, 0.50)`, `SliderGrabActive = Darken(accent, 0.60)`.
+  Kontras teks-vs-grab: 1,00–4,18:1 (gagal ≥3,0 di 10 dari 12 preset;
+  Royal Violet 2,75, Graphite Gold 1,37, Hacker Matrix 1,00) →
+  **3,58–11,27:1 di semua preset** (terendah Hacker Matrix 3,58;
+  Royal Violet 7,90). Trade-off yang dicatat jujur: grab-vs-frame
+  turun ke ~1,53:1 Neon Bubbles, ~1,60 Retro Synthwave — handle tetap
+  terbaca sebagai blok di dalam frame yang kini ber-border (A2).
+- **A2 — FrameBorderSize 0.0 → 2.0** (`Theme.cpp:603`): frame-vs-
+  windowBg tadinya hanya 1,00–1,15:1 di SEMUA 12 preset (praktis tanpa
+  tepi; "Model (ketik)" hampir tak terlihat di screenshot). Border 2px
+  warna aksen di semua frame; border-vs-windowBg sudah ≥3,0:1 per
+  §14.3 (kecuali pengecualian Neon/Synthwave yang didokumentasikan).
+  Hacker Matrix tetap tanpa border (borderAlpha 0,0, by design).
+- **A3 — ScrollbarGrab alpha 0.55 → 0.70** (`Theme.cpp:505`): konten
+  terpotong di bawah ("Render…" setengah terlihat) hampir tanpa
+  indikasi scroll.
+- **A6 — Border RGB/Gradient dikunci hue ke keluarga aksen**
+  (`AnimatedBg.cpp`): RGB hue = hue aksen + 40°·sin(t·0,5), S=0,50,
+  V=1,0; Gradient ±25°, sin(t·0,25). Terukur (11 preset non-None,
+  siklus penuh): border-vs-windowBg **≥3,03:1** (Royal Violet 3,03;
+  Cyber Plexus 3,03; Clean 3,08; Hexagon 3,60; Zeus 3,76; Synthwave
+  4,01; sisanya 4,85–11,53) — memenuhi target border §14.3, lebih baik
+  dari RGB lama (terendah 1,81:1). Δhue maks 177° → ≤40° (RGB) /
+  ≤25° (Gradient). S=0,50/V=1,0 dipilih dari 4 varian yang dihitung
+  ("S/V accent" dan "S=0,62/V=0,88" keduanya jatuh di bawah 3,0 di
+  beberapa preset).
+- **A5 — `SliderRow` varian kolom tetap** (`Layout.h/.cpp`):
+  `SliderRowInt/Float(..., labelWidth, valueWidth)` — bila >0, baris
+  jadi [label | slider | nilai]: label di kolom kiri tetap, slider
+  mengisi sisa, nilai rata-kanan di kolom tetap; perilaku lama tidak
+  berubah bila 0,0. Bukti screenshot: 4 slider Settings lebarnya
+  berbeda dan label mulai di x berbeda ("Kecepatan…" ~x800,
+  "Kepadatan…" ~x965, "Glow…" ~x890, "Opasitas…" ~x915 pada skala 2x)
+  karena lebar slider = sisa − lebar label.
+- **A7 — Main.cpp (13 item):** lebar preview combo disamakan (dari
+  label terpanjang "Style background"/"Warna background") untuk UI
+  Scale, Theme, Style background, Warna background, Border jendela,
+  Render Mode; 4 slider Settings pakai `bgLabelW` + `bgValueW` yang
+  sama; label-di-atas-field untuk "Model", "Model (ketik)", "Thinking",
+  "Warna aksen (Custom tersimpan)", "Warna aksen RGB (Custom)",
+  "Background dasar (Custom tersimpan)"; base URL provider pindah ke
+  baris `TextWrapped` sendiri (dimmed); padding bawah di akhir tab
+  Settings + AI Agent.
+
+Verifikasi host: `test_layout_align` **8.305 checks, 0 failures**
+(geometri + matematika warna). Kontrol negatif membuktikan tesnya
+tidak hampa: vs `AnimatedBg.cpp` ASLI → **1.981 failures** (hue-lock);
+vs `Theme.cpp` ASLI → **49 dari 56 checks gagal**. Yang TIDAK bisa
+dibuktikan host (butuh HP): outline frame 2px, grab gelap, slider/
+combo sejajar, border hue-lock selama ~15 detik, animasi Lightning di
+dalam jendela (P0-1), kontras teks vs background bergerak.
+
+Catatan penting: yang dipakai user BUKAN default preset (Royal Violet
+→ Plexus/Accent/Static) melainkan settingnya sendiri (Lightning/
+Rainbow/RGB, speed 5, density 50, glow 5, opacity 100%). Rainbow
+adalah pilihan eksplisit user — TIDAK diubah. Yang dikunci hanya
+border (A6), karena border adalah frame jendela dan tabrakannya paling
+jelas. Setelah P0-1, Lightning+Rainbow AKAN terlihat di dalam jendela
+di mode inject (sebelumnya tidak tergambar sama sekali di inject, jadi
+nilai 5/50/5/100% itu tidak menghasilkan apa-apa yang terlihat);
+bila user masih bilang "kacau" setelah build ini, tuas berikutnya
+adalah pilihan mode warna (Accent = satu keluarga hue), bukan kode —
+dan itu keputusan user, bukan perubahan diam-diam.
+
 ## §15 — WORKSTREAM 5: ARTIFEX -> GENERATOR (fix round 2, 30 Nov 15:12–15:45 WIB)
 
 Referensi: screenshot ARTIFEX // IL2CPP (`~/workspace/user/files/1000785071_1_r7ai.jpg`):
@@ -2035,4 +2113,91 @@ Opcode HP setelah inject `.so` segar — bukti final HANYA dari screenshot HP
 berikutnya / log CI; (2) game terlihat di luar jendela menu di mode inject (tidak
 ada lagi layar Plexus full-screen) — hanya bisa dilihat di screenshot HP; (3)
 mode demo APK tetap full-screen animated background seperti sekarang; (4) animasi
-background di dalam jendela menu (follow-up §17.1) belum dibuat.
+background DI DALAM jendela menu inject (follow-up §17.1) — dikerjakan di fix
+round 3 sebagai P0-1, lihat §18.
+
+## §18 — FIX ROUND 3: UI/UX + FUNGSI DOUBLE (30 Nov 18:16–19:15 WIB)
+
+Uji user 30 Nov 18:14 WIB, build CI-hijau head 581f12e6 di HP (Alto's Adventure,
+Noodle, Unity 6000.3.21f1, `com.noodlecake.altosadventurf01`), 2 screenshot
+(`~/workspace/user/files/1000785080_0_twvu.jpg` AI Agent, `1000785079_1_zxyz.jpg`
+Settings): "masih berantakan, tema tidak ada di background dalam libtool, masih
+ada crash" + 18:17 WIB "Kepampang doang gak ada fungsinya... warnanya kacau".
+**Penyempitan scope (user 18:40 WIB): kerjakan DULU tampilan UI/UX + fungsi
+yang double; P0-4 (pesan error Discover Models di inject) + P1-5 (audit crash)
+DITUNDA ke ronde berikutnya** — pekerjaan keduanya diawetkan sebagai patch
+bundle di `~/workspace/libtool-1.0-dev/hidden_files/fixround3-deferred/`
+(lihat REMAINING.md "RONDE BERIKUTNYA"). Yang terbukti bekerja dari
+screenshot dan jangan dirusak: WS7 (game terlihat di luar jendela), menu bisa
+ditekan, footer "Unity: 6000.3.21f1", sidebar ARTIFEX, Royal Violet.
+
+### 18.1 P0-1 — Animasi tema di dalam jendela mode inject
+
+Follow-up §17.1 yang tertunda. `Main.cpp` draw_thread kini menggambar
+`AnimatedBg::Draw` ke draw list jendela, terpotong persis ke rect konten
+jendela (title bar tidak tertutup, strip datar 8px di tepi bawah untuk
+rounding); gate = negasi persis gate full-screen demo (tidak ada double-draw).
+Teks Settings yang bilang kontrol background "hanya terlihat di mode demo"
+diperbarui. Bukti host: tes standalone 1.317 checks 0 failures (2x stabil,
+termasuk portrait 1080x2400 Lightning+Rainbow); kontrol negatif membuktikan
+gate mutual-exclusion load-bearing. Verifikasi HP tetap perlu: Lightning+
+Rainbow beranimasi di dalam jendela + game tetap terlihat di luar.
+
+### 18.2 P0-2/P0-3 — "?" dan label terpotong
+
+Em-dash "—" (U+2014) tidak ada glyph-nya di font → tampil "?". 190 glyph
+dibersihkan di 14 file (—→-, •→*, …→..., °→deg, ★/☆→*/o); 69 konversi ke
+TextWrapped (semua label/path panjang di tab AI Agent + Settings + sapuan
+tab lain). Sisa 19 literal non-ASCII: semua log/komentar/prompt, bukan
+string UI. Bukti: grep + syntax check 14/14 file rc=0.
+
+### 18.3 Layout + warna — lihat §14.11
+
+A1 grab slider digelapkan, A2 FrameBorderSize 0,0→2,0, A3 alpha ScrollbarGrab
+0,55→0,70, A6 border RGB/Gradient dikunci hue ke keluarga aksen, A5 SliderRow
+varian kolom tetap, A7 13 item kerapian Main.cpp. Tabel kontras + bukti host
+(`test_layout_align` 8.305 checks, 0 failures) di §14.11. Rainbow adalah
+pilihan eksplisit user — TIDAK diubah; bila setelah build ini masih "kacau",
+tuas berikutnya adalah mode warna Accent (keputusan user).
+
+### 18.4 Dedup (audit read-only, 30 Nov ~18:43–19:00 WIB)
+
+- **D1** E12 sisa: sub-tab Analisis "Tracer" → "Tracer Hits"; komentar
+  Tracer.cpp "Tracer" → "Hooked Methods". Kedua panel hit dipertahankan
+  (aksi berbeda).
+- **D2/D7** "Trace"/"Restore" → "Trace method"/"Untrace method",
+  "Restore class" → "Untrace class", "Restore all (filter)" → "Untrace
+  all (filter)", "Quick Restore" → "Quick Untrace". "Restore" untuk PATCH
+  tetap (arti berbeda).
+- **D3** "Add to Mod Menu" 5 situs inject, satu sink `AddFeature`: D3a
+  Strings — bila >1 saran, jangan tambah `front()` diam-diam; D3b jalur
+  Patcher kini menyimpan backup; D3c "Generate Lua" → "Add & Generate Lua".
+- **D4** Panel generate di tab Lua DIHAPUS (inject + demo) — Generator jadi
+  satu-satunya rumah; wrapper `LuaRunner::GenerateScriptFromPatches`
+  dihapus, pemanggil pakai `ModMenuGenerator::GenerateLuaScript` langsung.
+- **D5** Sub-tab "Speed" di Analisis dihapus (sidebar Speed menang, E20).
+- **D6** Tombol palsu "Inspect class" dihapus → teks petunjuk; "Find
+  Objects" → "Scan objects class ini".
+- **D8** "Filter Options" + "Options" digabung jadi satu popup "Options".
+- **D9** Tombol "Save ESP config" dihapus — autosave E2 mencakup semua
+  perubahan; teks demo E19 yang menyuruh tekan tombol itu diperbaiki.
+- **D10** "1.0-dev" di header dihapus (tetap di title bar + footer +
+  Settings). **D11** Sub-tab "Tracer" ditambahkan di demo (paritas inject).
+- **B1** Inspector "Saran patch dari nilai ini" bila >1 saran: guard seperti
+  D3a (keputusan koordinator; picker dengan threading nilai live = ronde
+  berikutnya). **B2** Terjawab tanpa aksi: `AddFeature` sudah mengganti
+  method yang sama, bukan mendobel.
+- **Ditunda (C1–C4):** 5 tab demo-vs-inject penuh (~2.100 baris), dua
+  renderer ESP, tab AI paralel (P0-4), dua store restore (bukan duplikasi
+  fungsional) — lihat REMAINING.md.
+
+### 18.5 Verifikasi ronde ini
+
+Harness penuh HIJAU 30 Nov ~19:10 WIB: 12 biner, 11.991 checks, 0 failures
+(animatedbg 3.474, chams 16, classes_patterns 12, disassembler 23, keyboard
+5, layout_align 8.305, lua_restore 10, modmenu 12, opencode_json 91, patcher
+17, rainbow 14, util 12). Yang tetap butuh HP: semua hasil visual §18.1–
+§18.3 + perilaku dedup di layar (satu popup "Options", label Trace/Untrace,
+"Tracer Hits", Generator satu-satunya tempat generate Lua) + pertanyaan
+terbuka ke user: tombol/aksi apa yang terakhir ditekan saat crash, dan
+maksud pertanyaan "dua fungsi ke link apa" (18:17 WIB).

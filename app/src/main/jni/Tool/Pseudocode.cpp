@@ -808,12 +808,12 @@ struct Lifter
             return; // svc: tanpa baris (panggilan sistem, bukan logika)
         if (m == ".word")
         {
-            AddComment(in.address, ".word " + Trim(in.operands) + " — instruksi tidak terdekode");
+            AddComment(in.address, ".word " + Trim(in.operands) + " - instruksi tidak terdekode");
             return;
         }
         if (m == "(unreadable address)")
         {
-            AddComment(in.address, "alamat tidak terbaca — pseudocode tidak tersedia");
+            AddComment(in.address, "alamat tidak terbaca - pseudocode tidak tersedia");
             return;
         }
         // Instruksi lain yang dikenali Capstone tapi tidak dilifter:

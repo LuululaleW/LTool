@@ -33,7 +33,7 @@ std::vector<ScannedObject> ScanClass(const std::string &className, std::string &
     if (!klass)
     {
         error = "Class tidak ketemu: " + className +
-                " — coba nama lengkap dengan namespace (mis. Game.Player).";
+                " - coba nama lengkap dengan namespace (mis. Game.Player).";
         return out;
     }
     auto objects = Il2cpp::GC::FindObjects(klass);
@@ -62,7 +62,7 @@ void DrawObjectScannerPanel()
     static char classBuf[128] = "";
     static std::string statusText;
     ImGui::TextWrapped("Cari object berdasarkan nama class. Object yang belum di-load / sudah "
-                       "di-GC tidak muncul — scan ulang setelah object itu muncul di game.");
+                       "di-GC tidak muncul - scan ulang setelah object itu muncul di game.");
     ImGui::InputText("Nama class", classBuf, sizeof(classBuf));
     if (ImGui::Button("Scan"))
     {
@@ -92,7 +92,7 @@ void DrawObjectScannerPanel()
         if (ImGui::Button("Inspect"))
         {
             Inspector::SetTarget(s.obj, s.klass);
-            statusText = "Object dipilih — buka sub-tab Inspector untuk melihat field live-nya.";
+            statusText = "Object dipilih - buka sub-tab Inspector untuk melihat field live-nya.";
         }
         ImGui::SameLine();
         if (ImGui::Button("Jadikan target ESP"))

@@ -69,7 +69,7 @@
 //     handler Lua-nya.
 //
 // Generate script dari patch Tools (REDESIGN.md §9.3b / §9.4):
-// GenerateScriptFromPatches() memakai SATU sumber yang sama dengan
+// ModMenuGenerator::GenerateLuaScript() memakai SATU sumber yang sama dengan
 // generator main.cpp — ModMenuGenerator::Features() — dan menghasilkan
 // script .lua yang mendefinisikan tabel `menu` seperti di atas
 // (satu toggle per patch, on = patch, off = tool.restorePatch).
@@ -157,8 +157,8 @@ namespace LuaRunner
     // dengan GenerateMainCpp). "" bila tidak ada fitur terkumpul.
     // target: LuaTarget::Tool (script untuk tool ini, memakai tool.*)
     // atau LuaTarget::GameGuardian (script .lua Game Guardian, API gg.*).
-    std::string GenerateScriptFromPatches(const std::string &projectName,
-                                          ModMenuGenerator::LuaTarget target = ModMenuGenerator::LuaTarget::Tool);
+    // (D4b, fix round 3): generate memakai ModMenuGenerator::
+    // GenerateLuaScript() langsung — wrapper LuaRunner dihapus.
     // Export script itu ke external files (atau getDataPath() bila
     // tanpa Java bridge). outPath diisi path lengkap file. False bila
     // tidak ada fitur / tulis gagal. Nama file: ModMenu_<proj>.lua

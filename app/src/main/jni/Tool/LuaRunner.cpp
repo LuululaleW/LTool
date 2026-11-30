@@ -279,7 +279,7 @@ namespace LuaRunner
                 if (objects.empty())
                 {
                     std::string err = std::string("no live instance of ") + className +
-                                      " — instance method cannot be called (start the game "
+                                      " - instance method cannot be called (start the game "
                                       "flow that creates one, then retry)";
                     AppendLog(err);
                     lua_pushnil(ls);
@@ -359,7 +359,7 @@ namespace LuaRunner
         {
             if (g_patched.find(method) != g_patched.end())
             {
-                AppendLog(desc + " — already patched by LuaRunner (use tool.restorePatch to undo)");
+                AppendLog(desc + " - already patched by LuaRunner (use tool.restorePatch to undo)");
                 return false;
             }
             // HARNESS: the old code recorded p.patch() blindly — on a
@@ -369,7 +369,7 @@ namespace LuaRunner
             std::vector<uint8_t> orig = p.patch();
             if (orig.empty())
             {
-                AppendLog(desc + " — patch failed (see log)");
+                AppendLog(desc + " - patch failed (see log)");
                 return false;
             }
             g_patched[method] = orig;
@@ -958,12 +958,8 @@ namespace LuaRunner
     }
 
     // ---- Generate script dari patch Tools (satu sumber: Features()) ----
-
-    std::string GenerateScriptFromPatches(const std::string &projectName,
-                                          ModMenuGenerator::LuaTarget target)
-    {
-        return ModMenuGenerator::GenerateLuaScript(projectName, target);
-    }
+    // (D4b, fix round 3): wrapper GenerateScriptFromPatches() dihapus —
+    // pemanggil memakai ModMenuGenerator::GenerateLuaScript() langsung.
 
     bool SaveGeneratedScript(const std::string &projectName, std::string &outPath,
                              ModMenuGenerator::LuaTarget target)

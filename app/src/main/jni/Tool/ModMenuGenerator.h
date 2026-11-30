@@ -13,7 +13,7 @@
 // SATU SUMBER daftar patch: daftar yang terkumpul di sini
 // (ModMenuGenerator::Features(), diisi tab Patcher "Add to Mod Menu")
 // dipakai LANGSUNG oleh generator main.cpp DAN generator script Lua
-// (LuaRunner::GenerateScriptFromPatches) — tanpa input ulang.
+// (ModMenuGenerator::GenerateLuaScript) — tanpa input ulang.
 //
 // ExportGenerated()/ExportText() menulis ke getExternalFilesDir()
 // aplikasi (folder yang bisa dijangkau user) bila Java bridge
