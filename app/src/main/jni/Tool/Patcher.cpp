@@ -4,16 +4,26 @@
 
 using namespace asmjit;
 
-#ifdef __DEBUG__
-    #define ASSERR(error)                                                                                              \
-        do                                                                                                             \
-        {                                                                                                              \
-            if (error != kErrorOk)                                                                                     \
-                LOGE("ASSERR: %s => %s", #error, asmjit::DebugUtils::errorAsString(error));                            \
-        } while (0)
-#else
-    #define ASSERR(error) (error)
-#endif
+// HARNESS (30 Nov, fix round 2): every mov* used to swallow the asmjit
+// error via ASSERR (a no-op in release) and return kErrorOk — a failed
+// mov silently vanished and patch() wrote a ret-only patch (proven by
+// tests-host/test_patcher: movInt16(-5) returned Ok and assembled 4
+// bytes). ASSERR now records the first error in lastError; assemble()
+// refuses to emit bytes when one was recorded, so patch() refuses too.
+// (LOGE is a no-op without __DEBUG__, so the log line costs nothing in
+// release.) movInt16 additionally casts to uint16_t first: -5 is a
+// legitimate Int16 patch value (0xFFFB), not an error.
+#define ASSERR(error)                                                                                              \
+    do                                                                                                             \
+    {                                                                                                              \
+        asmjit::Error _e = (error);                                                                                \
+        if (_e != asmjit::kErrorOk)                                                                                \
+        {                                                                                                          \
+            if (lastError == asmjit::kErrorOk)                                                                     \
+                lastError = _e;                                                                                    \
+            LOGE("Patcher asmjit error: %s => %s", #error, asmjit::DebugUtils::errorAsString(_e));                 \
+        }                                                                                                          \
+    } while (0)
 
 Patcher::Patcher(MethodInfo *method) : target{method ? method->methodPointer : nullptr}
 {
@@ -46,17 +56,21 @@ Error Patcher::ret()
 #else
     ASSERR(assembler.bx(asmjit::a32::lr));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 
 Error Patcher::movInt16(int16_t value)
 {
+    // HARNESS: -5 is a legitimate Int16 value (0xFFFB). Passing the
+    // signed value straight to movz/movw (unsigned imm16) made asmjit
+    // reject it, and the old code swallowed that error.
+    const uint16_t u = static_cast<uint16_t>(value);
 #ifdef __aarch64__
-    ASSERR(assembler.movz(a64::x0, value));
+    ASSERR(assembler.movz(a64::x0, u));
 #else
-    ASSERR(assembler.movw(a32::r0, value));
+    ASSERR(assembler.movw(a32::r0, u));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 
 Error Patcher::movUInt16(uint16_t value)
@@ -66,7 +80,7 @@ Error Patcher::movUInt16(uint16_t value)
 #else
     ASSERR(assembler.movw(a32::r0, value));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 
 asmjit::Error Patcher::movInt32(int32_t value)
@@ -80,7 +94,7 @@ asmjit::Error Patcher::movInt32(int32_t value)
     ASSERR(assembler.movw(a32::r0, lowerBit));
     ASSERR(assembler.movt(a32::r0, higherBit));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 asmjit::Error Patcher::movUInt32(uint32_t value)
 {
@@ -93,7 +107,7 @@ asmjit::Error Patcher::movUInt32(uint32_t value)
     ASSERR(assembler.movw(a32::r0, lowerBit));
     ASSERR(assembler.movt(a32::r0, higherBit));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 
 asmjit::Error Patcher::movInt64(int64_t value)
@@ -119,7 +133,7 @@ asmjit::Error Patcher::movInt64(int64_t value)
     ASSERR(assembler.movw(a32::r1, static_cast<uint16_t>(hi)));
     ASSERR(assembler.movt(a32::r1, static_cast<uint16_t>(hi >> 16)));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 asmjit::Error Patcher::movUInt64(uint64_t value)
 {
@@ -140,7 +154,7 @@ asmjit::Error Patcher::movUInt64(uint64_t value)
     ASSERR(assembler.movw(a32::r1, static_cast<uint16_t>(hi)));
     ASSERR(assembler.movt(a32::r1, static_cast<uint16_t>(hi >> 16)));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 
 asmjit::Error Patcher::movFloat(float value)
@@ -162,7 +176,7 @@ asmjit::Error Patcher::movFloat(float value)
     ASSERR(assembler.movw(a32::r0, lowerBit));
     ASSERR(assembler.movt(a32::r0, higherBit));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 
 asmjit::Error Patcher::movBool(bool value)
@@ -173,7 +187,7 @@ asmjit::Error Patcher::movBool(bool value)
 #else
     ASSERR(assembler.mov(a32::r0, b));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 
 asmjit::Error Patcher::movPtr(void *value)
@@ -187,7 +201,7 @@ asmjit::Error Patcher::movPtr(void *value)
     ASSERR(assembler.movw(a32::r0, lowerBit));
     ASSERR(assembler.movt(a32::r0, higherBit));
 #endif
-    return asmjit::kErrorOk;
+    return lastError;
 }
 
 std::vector<uint8_t> Patcher::assemble()
@@ -196,6 +210,14 @@ std::vector<uint8_t> Patcher::assemble()
     if (!valid)
     {
         LOGE("Patcher::assemble called on an invalid patcher");
+        return bytes;
+    }
+    // HARNESS: a failed assembler step used to leave a partial buffer
+    // (e.g. ret only, mov silently dropped) that patch() then wrote.
+    // Refuse to emit anything once an error was recorded.
+    if (lastError != asmjit::kErrorOk)
+    {
+        LOGE("Patcher::assemble refused: asmjit error %s", asmjit::DebugUtils::errorAsString(lastError));
         return bytes;
     }
     for (auto s : code.sections())

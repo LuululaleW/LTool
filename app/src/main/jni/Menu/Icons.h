@@ -49,6 +49,10 @@ void DrawLua(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 accent);
 void DrawAiAgent(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 accent);
 void DrawSettings(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 accent);
 void DrawTracer(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 accent);
+// J6 (SWEEP): ikon sendiri untuk tab Analisis (dulu memakai ikon Tools).
+void DrawAnalisis(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 accent);
+// E20 (SWEEP): ikon stopwatch untuk tab Speed di sidebar.
+void DrawSpeed(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 accent);
 
 // Small button icons (same style).
 void DrawSearch(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 accent);
@@ -65,7 +69,9 @@ enum class Tab
     Lua,
     AiAgent,
     Settings,
-    Tracer
+    Tracer,
+    Speed,
+    Analisis
 };
 
 // Tab-bar dispatcher — one call per tab, keeps Main.cpp short.

@@ -7,7 +7,9 @@ android {
         minSdkVersion 19
         targetSdkVersion 30
         versionCode 1
-        versionName "3.2"
+        // J14 (SWEEP): kanon versi "1.0-dev" — samakan dengan judul/header/
+        // footer Main.cpp (dulu "3.2", berbeda dari 3 tempat lain).
+        versionName "1.0-dev"
         // signingConfig signingConfigs.debug
     }
     ndkVersion "25.2.9519653"

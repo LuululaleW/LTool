@@ -4,7 +4,10 @@
 #include "Tool/Keyboard.h"
 #include "Tool/Util.h"
 #include "imgui/imgui.h"
+#include <filesystem>
+#include <fstream>
 #include <future>
+#include <mutex>
 #include <set>
 #include <span>
 #include <sys/mman.h>
@@ -230,6 +233,126 @@ namespace Tool
 #endif
     }
 
+    // SWEEP fix round 2 (F1, T1): "Active Patches" panel (REDESIGN §3).
+    // The only patch store is ClassesTab::oMap (method -> original bytes
+    // + patch text); no UI ever iterated it, so a user with 3 patched
+    // methods had to open each method to know what was live. One row per
+    // live patch (class::method -> patch text) with per-row Restore +
+    // Copy, plus header Copy all + Clear all (restore every patch).
+    // There is deliberately NO per-row "Patch" button: oMap stores the
+    // ORIGINAL bytes only, so a patch cannot be re-applied from here —
+    // patches apply immediately when created in PatcherView; this list
+    // shows what is live. "Copy" copies identity + patch text + the
+    // saved original bytes as hex.
+    void DrawActivePatchesPanel()
+    {
+        // Snapshot keys first: Restore/Clear mutate oMap while iterating.
+        std::vector<MethodInfo *> patched;
+        for (auto &[method, orig] : ClassesTab::oMap)
+        {
+            if (method && !orig.bytes.empty())
+                patched.push_back(method);
+        }
+        char headerLabel[64]{0};
+        std::snprintf(headerLabel, sizeof(headerLabel), "Active Patches (%zu)", patched.size());
+        if (!ImGui::CollapsingHeader(headerLabel))
+            return;
+        if (patched.empty())
+        {
+            ImGui::TextDisabled("— No active patch yet.");
+            return;
+        }
+        static std::string patchNote;
+        auto restorePatch = [](MethodInfo *method) -> bool
+        {
+            if (!method || !method->methodPointer)
+                return false;
+            auto it = ClassesTab::oMap.find(method);
+            if (it == ClassesTab::oMap.end() || it->second.bytes.empty())
+                return false;
+            // Mirror the Restore in PatcherView: original bytes back.
+            // (The page was made RWX by Patcher::patch(); no re-protect
+            // needed, same as the existing Restore buttons.)
+            memcpy(method->methodPointer, it->second.bytes.data(), it->second.bytes.size());
+            it->second.bytes.clear();
+            it->second.text.clear();
+            return true;
+        };
+        auto patchSummary = [](MethodInfo *method) -> std::string
+        {
+            auto it = ClassesTab::oMap.find(method);
+            if (it == ClassesTab::oMap.end())
+                return std::string();
+            auto *klass = method->getClass();
+            const std::string className = klass ? klass->getFullName() : "(?)";
+            const char *methodName = method->getName() ? method->getName() : "?";
+            std::string out = className + "::" + methodName + " -> " + it->second.text + " (orig: ";
+            for (auto b : it->second.bytes)
+            {
+                char hb[4]{0};
+                std::snprintf(hb, sizeof(hb), "%02X ", b);
+                out += hb;
+            }
+            out += ")";
+            return out;
+        };
+        for (auto *method : patched)
+        {
+            auto it = ClassesTab::oMap.find(method);
+            if (it == ClassesTab::oMap.end() || it->second.bytes.empty())
+                continue;
+            auto *klass = method->getClass();
+            const std::string className = klass ? klass->getFullName() : "(?)";
+            const char *methodName = method->getName() ? method->getName() : "?";
+            ImGui::PushID(method);
+            ImGui::Text("%s::%s -> %s", className.c_str(), methodName, it->second.text.c_str());
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Restore"))
+            {
+                if (restorePatch(method))
+                    patchNote = "Patch di-restore: " + className + "::" + methodName;
+                else
+                    patchNote = "Restore GAGAL: " + className + "::" + methodName;
+            }
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Copy"))
+            {
+                ImGui::SetClipboardText(patchSummary(method).c_str());
+                patchNote = "Patch disalin (clipboard HP belum terverifikasi — tempel untuk memeriksa).";
+            }
+            ImGui::PopID();
+        }
+        if (ImGui::SmallButton("Copy all"))
+        {
+            std::string all;
+            for (auto *method : patched)
+            {
+                if (!all.empty())
+                    all += "\n";
+                all += patchSummary(method);
+            }
+            ImGui::SetClipboardText(all.c_str());
+            patchNote = "Semua patch disalin (clipboard HP belum terverifikasi — tempel untuk memeriksa).";
+        }
+        ImGui::SameLine();
+        if (ImGui::SmallButton("Clear all"))
+        {
+            size_t restored = 0;
+            for (auto *method : patched)
+            {
+                if (restorePatch(method))
+                    restored++;
+            }
+            char buf[96]{0};
+            std::snprintf(buf, sizeof(buf), "Clear all: %zu patch di-restore.", restored);
+            patchNote = buf;
+        }
+        if (!patchNote.empty())
+        {
+            ImGui::TextDisabled("%s", patchNote.c_str());
+        }
+    }
+
     void Draw()
     {
         [[maybe_unused]] static auto _ = []
@@ -237,6 +360,7 @@ namespace Tool
             CalculateSomething();
             return true;
         }();
+        DrawActivePatchesPanel();
         if (ImGui::BeginTabBar("tabber", ImGuiTabBarFlags_AutoSelectNewTabs | ImGuiTabBarFlags_FittingPolicyScroll |
                                              ImGuiTabBarFlags_TabListPopupButton))
         {
@@ -276,45 +400,229 @@ namespace Tool
         }
     }
 
+    // Count class entries in a dump.cs file: dump_type() ends every class
+    // entry with "\n}\n", so counting that marker counts classes. Read in
+    // chunks with a 2-char overlap so a marker split across two chunks is
+    // still counted exactly once.
+    static size_t CountDumpClasses(const std::string &path)
+    {
+        std::ifstream in(path, std::ios::binary);
+        if (!in)
+            return 0;
+        static constexpr char kMarker[] = "\n}\n";
+        static constexpr size_t kMarkerLen = sizeof(kMarker) - 1;
+        std::string tail;
+        size_t count = 0;
+        char buf[65536];
+        while (in)
+        {
+            in.read(buf, sizeof(buf));
+            const std::streamsize n = in.gcount();
+            if (n <= 0)
+                break;
+            std::string chunk = tail + std::string(buf, (size_t)n);
+            size_t pos = 0;
+            while ((pos = chunk.find(kMarker, pos)) != std::string::npos)
+            {
+                count++;
+                pos += kMarkerLen;
+            }
+            tail = chunk.size() >= kMarkerLen - 1 ? chunk.substr(chunk.size() - (kMarkerLen - 1)) : chunk;
+        }
+        return count;
+    }
+
+    static std::string FormatBytes(uintmax_t bytes)
+    {
+        char buf[32]{0};
+        if (bytes < 1024)
+            std::snprintf(buf, sizeof(buf), "%zu B", (size_t)bytes);
+        else if (bytes < 1024 * 1024)
+            std::snprintf(buf, sizeof(buf), "%.1f KB", bytes / 1024.0);
+        else
+            std::snprintf(buf, sizeof(buf), "%.1f MB", bytes / (1024.0 * 1024.0));
+        return buf;
+    }
+
     void Dumper()
     {
-        static std::string currentDump = "";
-        if (!currentDump.empty())
+        // T3/T13/T15/T27: the old Dumper reported "Done" merely because
+        // the worker future finished — il2cpp_dump() returns void and
+        // bails out silently (not ready / missing exports / no domain)
+        // without writing anything, and a second DUMP press was dead
+        // (the static future was initialised once, `dumped` never reset)
+        // with the broken message "are in progress or finished!". The
+        // state machine below verifies the file on disk, allows re-dump,
+        // and keeps worker-thread progress behind a mutex (T27: the old
+        // `currentDump` string was written from the worker thread and
+        // read on the UI thread with no synchronisation).
+        struct DumpState
         {
-            ImGui::Text("Dumping %s", currentDump.c_str());
+            enum class Phase
+            {
+                Idle,
+                Running,
+                Done,
+                Failed
+            };
+            Phase phase = Phase::Idle;
+            std::string path;
+            std::string error;
+            std::string copyNote;
+            std::string progressName;
+            int progressIndex = 0;
+            int progressTotal = 0;
+            std::mutex mtx;
+            std::future<void> fut;
+            uintmax_t fileBytes = 0;
+            size_t classCount = 0;
+            int imageCount = 0;
+        };
+        static DumpState st;
+
+        // Completion check (UI thread only).
+        if (st.phase == DumpState::Phase::Running && st.fut.valid() &&
+            st.fut.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+        {
+            try
+            {
+                st.fut.get();
+            }
+            catch (...)
+            {
+                // Worker threw — fall through to the file check, which is
+                // the arbiter of success either way.
+            }
+            {
+                std::lock_guard lock(st.mtx);
+                st.imageCount = st.progressTotal;
+            }
+            // T3: "Done" only if the file is really on disk and non-empty.
+            std::error_code ec;
+            const auto size = std::filesystem::file_size(st.path, ec);
+            if (!ec && size > 0)
+            {
+                st.fileBytes = size;
+                st.classCount = CountDumpClasses(st.path);
+                st.phase = DumpState::Phase::Done;
+            }
+            else
+            {
+                st.phase = DumpState::Phase::Failed;
+                st.error = "file dump tidak tertulis — il2cpp belum siap atau export dump hilang "
+                           "(lihat logcat).";
+            }
         }
 
-        static bool dumping = false;
-        if (ImGui::Button("DUMP"))
+        // Progress / status lines (progress fields read under lock).
+        if (st.phase == DumpState::Phase::Running)
         {
-            if (dumping)
+            std::lock_guard lock(st.mtx);
+            if (st.progressTotal > 0)
             {
-                currentDump = "are in progress or finished!";
+                ImGui::Text("Dumping %s (%d/%d)", st.progressName.c_str(), st.progressIndex + 1,
+                            st.progressTotal);
             }
-            dumping = true;
+            else
+            {
+                ImGui::Text("Dumping... (il2cpp belum memberi progres)");
+            }
         }
-        if (dumping)
+        else if (st.phase == DumpState::Phase::Done)
         {
-
-            static char outFile[256];
-            // AUDIT: sprintf could overflow outFile when the data path /
-            // package / version strings are long. snprintf truncates safely.
-            snprintf(outFile, sizeof(outFile), "%s/%s_%s.cs", Il2cpp::getDataPath().c_str(),
-                     Il2cpp::getPackageName().c_str(), Il2cpp::getGameVersion().c_str());
-            static bool dumped = false;
-            static std::future<void> dump =
-                std::async(std::launch::async,
-                           [] { il2cpp_dump(outFile, [](const char *name, int i, int size) { currentDump = name; }); });
-            if (!dumped && dump.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+            ImGui::Text("Dump selesai.");
+            ImGui::Text("File: %s", st.path.c_str());
+            if (st.imageCount > 0)
             {
-                currentDump = "Done";
-                dumped = true;
+                ImGui::Text("Ukuran: %s | %zu class | %d image", FormatBytes(st.fileBytes).c_str(),
+                            st.classCount, st.imageCount);
             }
-            if (dumped)
+            else
             {
-                if (ImGui::Button("Copy path"))
+                // Progress callback never fired (old Unity path) — the
+                // class count still comes from the file itself.
+                ImGui::Text("Ukuran: %s | %zu class", FormatBytes(st.fileBytes).c_str(), st.classCount);
+            }
+            // T14: the old "Copy path" opened the on-screen keyboard
+            // (Keyboard::Open) instead of copying anything.
+            if (ImGui::Button("Copy path"))
+            {
+                ImGui::SetClipboardText(st.path.c_str());
+                st.copyNote = "Path disalin (clipboard HP belum terverifikasi — tempel untuk memeriksa).";
+            }
+            if (!st.copyNote.empty())
+            {
+                ImGui::TextDisabled("%s", st.copyNote.c_str());
+            }
+        }
+        else if (st.phase == DumpState::Phase::Failed)
+        {
+            ImGui::TextColored(ImVec4(1, 0.3f, 0.3f, 1), "Dump GAGAL: %s", st.error.c_str());
+        }
+
+        if (st.phase == DumpState::Phase::Running)
+        {
+            ImGui::BeginDisabled();
+            ImGui::Button("DUMP");
+            ImGui::EndDisabled();
+            ImGui::TextDisabled("Dump sedang berjalan — tunggu selesai.");
+        }
+        else if (ImGui::Button(st.phase == DumpState::Phase::Idle ? "DUMP" : "Dump lagi"))
+        {
+            // T13: re-dump resets the state machine instead of dying on
+            // the one-shot static future.
+            st.copyNote.clear();
+            if (!Il2cpp::IsReady())
+            {
+                st.phase = DumpState::Phase::Failed;
+                st.error = "il2cpp belum siap — buka dump saat game sudah jalan.";
+            }
+            else
+            {
+                const std::string dataPath = Il2cpp::getDataPath();
+                const std::string pkg = Il2cpp::getPackageName();
+                const std::string ver = Il2cpp::getGameVersion();
+                if (dataPath.empty() || pkg.empty())
                 {
-                    Keyboard::Open(outFile, nullptr);
+                    st.phase = DumpState::Phase::Failed;
+                    st.error = "data path / package kosong — tidak bisa menentukan lokasi file.";
+                }
+                else
+                {
+                    // No 256-char cap any more (T15: the old snprintf
+                    // silently truncated long paths); std::string holds
+                    // the full path.
+                    st.path = dataPath + "/" + pkg + "_" + ver + ".cs";
+                    // Drop any stale output first, so a failed dump
+                    // cannot masquerade as the previous file (T3).
+                    std::error_code ec;
+                    std::filesystem::remove(st.path, ec);
+                    {
+                        std::lock_guard lock(st.mtx);
+                        st.progressName.clear();
+                        st.progressIndex = 0;
+                        st.progressTotal = 0;
+                    }
+                    st.error.clear();
+                    st.fileBytes = 0;
+                    st.classCount = 0;
+                    st.imageCount = 0;
+                    st.phase = DumpState::Phase::Running;
+                    const std::string outPath = st.path;
+                    st.fut = std::async(std::launch::async, [outPath]
+                                        {
+                                            // `st` is function-static: it
+                                            // needs no capture (capturing a
+                                            // static only warns).
+                                            il2cpp_dump(outPath.c_str(),
+                                                        [](const char *name, int i, int size)
+                                                        {
+                                                            std::lock_guard lock(st.mtx);
+                                                            st.progressName = name ? name : "";
+                                                            st.progressIndex = i;
+                                                            st.progressTotal = size;
+                                                        });
+                                        });
                 }
             }
         }

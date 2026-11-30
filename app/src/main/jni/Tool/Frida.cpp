@@ -120,8 +120,8 @@ namespace Frida
                                 closestClass ? closestClass->getFullName() : "(null-class)";
                             const char *methodName = closestMethod->getName();
                             char buffer[265];
-                            sprintf(buffer, "%s::%s+0x%" PRIxPTR, className.c_str(),
-                                    methodName ? methodName : "(null)", offset);
+                            std::snprintf(buffer, sizeof(buffer), "%s::%s+0x%" PRIxPTR, className.c_str(),
+                                          methodName ? methodName : "(null)", offset);
                             // LOGD("%s::%s+0x%lx => %p", closestPtr->second->getClass()->getFullName().c_str(),
                             //      closestPtr->second->getName(), gap, (void *)closestPtr->first);
 
@@ -235,8 +235,8 @@ namespace Frida
             auto methodClass = hookerData->method->getClass();
             const char *className = (methodClass && methodClass->getName()) ? methodClass->getName() : "(null-class)";
             char buffer[256]{0};
-            sprintf(buffer, "%p | %s::%s", (void *)hookerData->method->getAbsAddress(), className,
-                    name ? name : "(null)");
+            std::snprintf(buffer, sizeof(buffer), "%p | %s::%s", (void *)hookerData->method->getAbsAddress(), className,
+                          name ? name : "(null)");
             if (!HookerData::visited.empty())
             {
                 for (auto it = HookerData::visited.rbegin(); it != HookerData::visited.rend(); ++it)

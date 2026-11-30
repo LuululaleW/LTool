@@ -26,7 +26,11 @@ namespace Esp
 
 struct Config
 {
-    bool enabled = true;
+    // E7 (SWEEP §2): default MATI. Dulu enabled=true + target kosong =
+    // kotak untuk SEMUA GameObject begitu tab dibuka di game (termasuk
+    // HUD/UI). User harus mengisi Target Class dulu lalu mengaktifkan
+    // sendiri. Config tersimpan tetap dihormati LoadConfig.
+    bool enabled = false;
     bool box = true;
     bool skeleton = true;   // estimasi dari kotak, bukan tulang asli
     bool healthBar = true;
@@ -42,11 +46,14 @@ struct Config
     float headOffset = 1.8f;      // meter di atas posisi root (referensi: 2.15 untuk zombie)
     float feetOffset = 0.05f;     // meter di bawah posisi root (referensi: -0.05)
 
-    ImVec4 boxColor = ImVec4(0.0f, 1.0f, 0.3f, 1.0f);
-    ImVec4 lineColor = ImVec4(0.0f, 1.0f, 0.3f, 1.0f);
-    ImVec4 skeletonColor = ImVec4(0.0f, 0.86f, 1.0f, 1.0f);
-    ImVec4 visibleColor = ImVec4(0.0f, 1.0f, 0.0f, 1.0f);
-    ImVec4 hiddenColor = ImVec4(1.0f, 0.0f, 0.0f, 1.0f);
+    // Warna default ESP — dilembutkan (WS2 palet, REDESIGN §14.8):
+    // hijau/cyan murni menusuk di overlay tipis; nilai ini selaras
+    // dengan warna lembut Chams (Chams.cpp) dan rainbow S=0.72/V=0.92.
+    ImVec4 boxColor = ImVec4(0.10f, 0.95f, 0.35f, 1.0f);
+    ImVec4 lineColor = ImVec4(0.10f, 0.95f, 0.35f, 1.0f);
+    ImVec4 skeletonColor = ImVec4(0.10f, 0.80f, 1.0f, 1.0f);
+    ImVec4 visibleColor = ImVec4(0.10f, 0.95f, 0.30f, 1.0f);
+    ImVec4 hiddenColor = ImVec4(1.0f, 0.25f, 0.25f, 1.0f);
 
     // Color mode (REDESIGN §9.6): "fixed" = the colors above,
     // "rainbow" = box / snap lines / skeleton cycle through the

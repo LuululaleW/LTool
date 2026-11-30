@@ -4,8 +4,10 @@
 
 #include "Il2cpp/Il2cpp.h"
 #include "Includes/Logger.h"
+#include "KittyMemory/KittyMemory.h"
 #include "ModMenuGenerator.h"
 #include "Patcher.h"
+#include "Tool/Disassembler.h"
 #include "Tool/Util.h"
 
 extern "C"
@@ -16,6 +18,7 @@ extern "C"
 }
 
 #include <cstring>
+#include <sys/mman.h>
 #include <unordered_map>
 #include <vector>
 
@@ -40,6 +43,7 @@ namespace LuaRunner
         // Forward declarations (dipakai binding patch di bawah).
         bool ApplyLuaPatch(MethodInfo *method, Patcher &p, const std::string &desc);
         MethodInfo *FindLuaMethod(lua_State *ls, const char *className, const char *methodName);
+        const char *SafeReturnTypeName(MethodInfo *method);
 
         void AppendLog(const std::string &line)
         {
@@ -331,10 +335,10 @@ namespace LuaRunner
                 lua_pushboolean(ls, 0);
                 return 1;
             }
-            auto retType = method->getReturnType();
-            if (strcmp(retType->getName(), "System.Boolean") != 0)
+            const char *retName = SafeReturnTypeName(method);
+            if (strcmp(retName, "System.Boolean") != 0)
             {
-                AppendLog(std::string("patchReturnTrue: return type is ") + retType->getName() +
+                AppendLog(std::string("patchReturnTrue: return type is ") + retName +
                           ", only System.Boolean is supported");
                 lua_pushboolean(ls, 0);
                 return 1;
@@ -358,7 +362,17 @@ namespace LuaRunner
                 AppendLog(desc + " — already patched by LuaRunner (use tool.restorePatch to undo)");
                 return false;
             }
-            g_patched[method] = p.patch();
+            // HARNESS: the old code recorded p.patch() blindly — on a
+            // refused patch that is an EMPTY vector, so a later
+            // restorePatch would "succeed" while restoring nothing.
+            // Only record a patch that actually landed.
+            std::vector<uint8_t> orig = p.patch();
+            if (orig.empty())
+            {
+                AppendLog(desc + " — patch failed (see log)");
+                return false;
+            }
+            g_patched[method] = orig;
             AppendLog(desc);
             return true;
         }
@@ -372,8 +386,22 @@ namespace LuaRunner
         }
 
         // True bila return type method salah satu tipe integer IL2CPP.
+        // HARNESS (30 Nov, fix round 2, F17): getReturnType() can return
+        // null (unresolved metadata) — every LuaPatch* below called
+        // ->getName() on it unconditionally (UBSan "member call on null
+        // pointer", proven by tests-host/test_lua_restore). Centralise
+        // the null-safe name here; unknown type reads as "" and the
+        // patch is refused by the type check instead of crashing.
+        const char *SafeReturnTypeName(MethodInfo *method)
+        {
+            auto *rt = method ? method->getReturnType() : nullptr;
+            return rt && rt->getName() ? rt->getName() : "";
+        }
+
         bool IsIntReturnType(const char *retName)
         {
+            if (!retName)
+                return false;
             return strcmp(retName, "System.Int16") == 0 || strcmp(retName, "System.Int32") == 0 ||
                    strcmp(retName, "System.Int64") == 0 || strcmp(retName, "System.UInt16") == 0 ||
                    strcmp(retName, "System.UInt32") == 0 || strcmp(retName, "System.UInt64") == 0 ||
@@ -400,10 +428,11 @@ namespace LuaRunner
                 lua_pushboolean(ls, 0);
                 return 1;
             }
-            if (strcmp(method->getReturnType()->getName(), "System.Boolean") != 0)
+            const char *retName = SafeReturnTypeName(method);
+            if (strcmp(retName, "System.Boolean") != 0)
             {
-                AppendLog(std::string("patchReturnFalse: return type is ") +
-                          method->getReturnType()->getName() + ", only System.Boolean is supported");
+                AppendLog(std::string("patchReturnFalse: return type is ") + retName +
+                          ", only System.Boolean is supported");
                 lua_pushboolean(ls, 0);
                 return 1;
             }
@@ -427,7 +456,7 @@ namespace LuaRunner
                 lua_pushboolean(ls, 0);
                 return 1;
             }
-            const char *retName = method->getReturnType()->getName();
+            const char *retName = SafeReturnTypeName(method);
             if (!IsIntReturnType(retName))
             {
                 AppendLog(std::string("patchReturnInt: return type is ") + retName +
@@ -469,7 +498,7 @@ namespace LuaRunner
                 lua_pushboolean(ls, 0);
                 return 1;
             }
-            const char *retName = method->getReturnType()->getName();
+            const char *retName = SafeReturnTypeName(method);
             if (strcmp(retName, "System.Single") != 0 && strcmp(retName, "System.Double") != 0)
             {
                 AppendLog(std::string("patchReturnFloat: return type is ") + retName +
@@ -538,6 +567,34 @@ namespace LuaRunner
             if (it == g_patched.end())
             {
                 AppendLog("restorePatch: no LuaRunner patch recorded for this method");
+                lua_pushboolean(ls, 0);
+                return 1;
+            }
+            // HARNESS (30 Nov, fix round 2): the old code memcpy'd the
+            // original bytes back with no null check on methodPointer and
+            // no page-protection change. If the game unloaded after the
+            // patch, methodPointer is stale/unmapped and the memcpy
+            // segfaults the draw thread (proven by
+            // tests-host/test_lua_restore). Refuse when there is nothing
+            // valid to restore or the code is no longer readable, and
+            // make the page writable first (like Patcher::patch()).
+            if (!method->methodPointer || it->second.empty())
+            {
+                AppendLog("restorePatch: no valid patch recorded / method has no code address");
+                g_patched.erase(it);
+                lua_pushboolean(ls, 0);
+                return 1;
+            }
+            if (!Disassembler::IsReadable(method->methodPointer, it->second.size()))
+            {
+                AppendLog("restorePatch: method code is no longer readable (game unloaded?)");
+                lua_pushboolean(ls, 0);
+                return 1;
+            }
+            if (!KittyMemory::ProtectAddr(method->methodPointer, it->second.size(),
+                                          PROT_READ | PROT_WRITE | PROT_EXEC))
+            {
+                AppendLog("restorePatch: cannot make method code writable");
                 lua_pushboolean(ls, 0);
                 return 1;
             }

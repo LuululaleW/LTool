@@ -196,6 +196,28 @@ void DrawTracer(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 /*accen
     Poly(dl, pts, 7, col, th);
 }
 
+// J6 (SWEEP): bar chart — tiga batang naik + titik aksen emas.
+void DrawAnalisis(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 accent)
+{
+    const float th = StrokeWidth(size);
+    Line(dl, At(pos, size, 5.0f, 19.0f), At(pos, size, 5.0f, 14.0f), col, th);
+    Line(dl, At(pos, size, 12.0f, 19.0f), At(pos, size, 12.0f, 9.0f), col, th);
+    Line(dl, At(pos, size, 19.0f, 19.0f), At(pos, size, 19.0f, 5.0f), col, th);
+    dl->AddCircleFilled(At(pos, size, 19.0f, 5.0f), th * 0.9f, accent, 8);
+}
+
+// E20 (SWEEP): stopwatch — lingkaran + jarum + tombol atas.
+void DrawSpeed(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 /*accent*/)
+{
+    const float th = StrokeWidth(size);
+    const ImVec2 c = At(pos, size, 12.0f, 13.5f);
+    const float r = 8.0f * size / 24.0f;
+    dl->AddCircle(c, r, col, 24, th);
+    Line(dl, c, At(pos, size, 12.0f, 7.5f), col, th);
+    Line(dl, c, At(pos, size, 16.5f, 16.0f), col, th);
+    Line(dl, At(pos, size, 10.0f, 3.5f), At(pos, size, 14.0f, 3.5f), col, th);
+}
+
 // --- Small button icons -------------------------------------------
 
 void DrawSearch(ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU32 /*accent*/)
@@ -238,6 +260,8 @@ void DrawTabIcon(Tab tab, ImDrawList *dl, ImVec2 pos, float size, ImU32 col, ImU
     case Tab::AiAgent: DrawAiAgent(dl, pos, size, col, accent); break;
     case Tab::Settings: DrawSettings(dl, pos, size, col, accent); break;
     case Tab::Tracer: DrawTracer(dl, pos, size, col, accent); break;
+    case Tab::Speed: DrawSpeed(dl, pos, size, col, accent); break;
+    case Tab::Analisis: DrawAnalisis(dl, pos, size, col, accent); break;
     }
 }
 

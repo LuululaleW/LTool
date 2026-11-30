@@ -23,15 +23,19 @@
 //
 // HONEST LIMITS (see .cpp):
 //   * FetchModelsFromEndpoint() GETs {baseUrl}/models for BOTH types.
-//     For a real api.anthropic.com provider the Anthropic models API
-//     needs an x-api-key header, not a Bearer token — the fetch may
-//     fail there; typing model ids by hand always works, and opencode
-//     itself talks to Anthropic natively. NOT verified against a live
-//     Anthropic endpoint in this VM.
+//     Base URL dinormalisasi (tambah /v1 bila belum ada, kecuali
+//     api.anthropic.com) — AUDIT-OPENCODE P0-2. Untuk tipe Anthropic
+//     fetch mengirim header x-api-key + anthropic-version, bukan
+//     Bearer (P1-4) — TAPI belum terverifikasi terhadap endpoint
+//     Anthropic live di VM ini; ketik model id manual selalu bisa,
+//     dan opencode sendiri bicara ke Anthropic secara native.
 //   * The provider key is passed to opencode as an env var, so it is
 //     briefly visible in the process list (ps) while opencode runs.
-//     That is the mechanism opencode documents ({env:...} in
-//     opencode.json); there is no safer channel on-device.
+//     That is how opencode's native 2.x "env" array works (the
+//     provider block declares "env": ["LIBTOOL_AI_API_KEY"] and
+//     opencode reads it from the process environment); there is no
+//     safer channel on-device. (AUDIT-OPENCODE P0-3: bentuk 1.x
+//     "options.apiKey": "{env:...}" SUDAH TIDAK dipakai lagi.)
 //   * `opencode models` output format is parsed defensively (tokens
 //     shaped like provider/model); opencode 2.0.26 is known to return an
 //     empty list on the first call after service start — retry once.
@@ -124,13 +128,16 @@ namespace AiAgent
     // provider" dialog, "Fetch from endpoint"). Tries the Java HTTP
     // bridge first (GET {baseUrl}/models), falls back to curl via
     // popen() when injected. Returns an empty list on failure — check
-    // LastDiscoverError(). For Anthropic-type providers the endpoint
-    // is {baseUrl}/models too, but the real Anthropic models API uses
-    // an x-api-key header instead of Bearer, so the fetch may fail
-    // against api.anthropic.com (NOT verified) — typing ids by hand
-    // always works. The apiKey is passed in-memory only.
+    // LastDiscoverError(). baseUrl dinormalisasi dulu: /v1 ditambah
+    // bila belum ada (kecuali api.anthropic.com) — AUDIT-OPENCODE
+    // P0-2. anthropic=true mengirim header x-api-key +
+    // anthropic-version, bukan Bearer (P1-4); response format
+    // {"data":[{"id":...}]} sama untuk keduanya. The apiKey is
+    // passed in-memory only. Belum terverifikasi terhadap endpoint
+    // Anthropic live — ketik model id manual selalu bisa.
     std::vector<std::string> FetchModelsFromEndpoint(const std::string &baseUrl,
-                                                     const std::string &apiKey);
+                                                     const std::string &apiKey,
+                                                     bool anthropic = false);
 
     // Prompt for Libtool work: project context + task + standing rules.
     std::string BuildPrompt(const std::string &task);
@@ -143,8 +150,8 @@ namespace AiAgent
     // from Java and passed as env LIBTOOL_AI_API_KEY='<key>' on the
     // opencode command line (shell-quoted; never written to a file or
     // log). KNOWN LIMIT: the key is briefly visible in the process
-    // list while opencode runs — that is how opencode's {env:...}
-    // mechanism works; there is no safer on-device channel.
+    // list while opencode runs — that is how opencode's native 2.x
+    // "env" array works; there is no safer on-device channel.
     std::string RunHeadless(const Config &cfg, const std::string &prompt, const std::string &model);
 
     // Helpers for the UI layer.
@@ -153,17 +160,21 @@ namespace AiAgent
     // Ready-to-run curl for GET {baseUrl}/models (shown when no HTTP
     // client succeeded, e.g. injected mode without curl). apiKey is
     // inserted by the caller in-memory only, never stored.
-    std::string BuildCurlModelsCommand(const std::string &baseUrl, const std::string &apiKey);
+    // anthropic=true memakai header x-api-key (P1-4).
+    std::string BuildCurlModelsCommand(const std::string &baseUrl, const std::string &apiKey,
+                                       bool anthropic = false);
 
     // opencode.json for the project dir: ALL cfg.providers written in
-    // the 2.x plural "providers" form, so opencode itself can use
-    // them. Each provider: { "npm": "@ai-sdk/anthropic" } (Anthropic)
-    // or { "npm": "@ai-sdk/openai-compatible" } (OpenAI-compatible),
-    // "name", "options": { "baseURL": "<baseUrl>/v1" (suffix /v1 is
-    // added unless the host is api.anthropic.com; never
-    // /chat/completions), "apiKey": "{env:LIBTOOL_AI_API_KEY}" },
-    // "models": { "<id>": {} }. NO real key is ever written — only
-    // the {env:...} reference. With no providers, a minimal valid
+    // the NATIVE 2.x "providers" form (dok resmi + skema
+    // opencode.ai/config.json; AUDIT-OPENCODE P0-3). Each provider:
+    // { "name", "env": ["LIBTOOL_AI_API_KEY"], "package":
+    // "@opencode/ai/providers/anthropic" (Anthropic) atau
+    // "@opencode/ai/providers/openai-compatible" (OpenAI-compatible),
+    // "settings": { "baseURL": ProviderBaseUrl(p) — /v1 ditambah
+    // hanya untuk OpenAI-compatible, tidak untuk Anthropic },
+    // "models": { "<id>": {} } }. NO real key is ever written — only
+    // the "env" declaration; RunHeadless passes the key in the
+    // process environment. With no providers, a minimal valid
     // opencode.json ($schema + model when set) is written instead.
     // Called from SaveConfig (perbaikan B3, dipulihkan 30 Nov 12:xx
     // WIB). Returns false when the file could not be opened for
@@ -211,8 +222,9 @@ namespace AiAgent
     // Main.cpp. Returns the response body on HTTP 2xx; a string
     // starting "HTTP_<code>: " on other statuses; "" when the bridge
     // is unavailable (injected mode) or the request threw — callers
-    // fall back to the curl command in that case.
-    std::string HttpGet(const std::string &url, const std::string &apiKey);
+    // fall back to the curl command in that case. anthropic=true
+    // mengirim x-api-key + anthropic-version, bukan Bearer (P1-4).
+    std::string HttpGet(const std::string &url, const std::string &apiKey, bool anthropic = false);
 
     std::string DefaultAgentsMd();
     // Kept for compatibility (writes <dataPath>/AGENTS.md). The AI tab

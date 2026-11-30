@@ -16,6 +16,7 @@
 -keep class imgui.il2cpp.tool.LuaScriptPicker { *; }
 -keep class imgui.il2cpp.tool.ClipboardHelper { *; }
 -keep class imgui.il2cpp.tool.OpencodeInstaller { *; }
+-keep class imgui.il2cpp.tool.LibtoolPrefs { *; }
 -keep class imgui.il2cpp.tool.GlViewWrapper { *; }
 -keep class imgui.il2cpp.tool.SurfaceViewWrapper { *; }
 

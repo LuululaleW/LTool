@@ -36,6 +36,24 @@ namespace AiAgent
             return url;
         }
 
+        // (AUDIT-OPENCODE P0-2, 30 Nov 16:34 WIB — DIKOREKSI 30 Nov
+        // 16:40 WIB): base URL untuk GET /models — pastikan ada suffix
+        // /v1, untuk SEMUA host. KOREKSI terhadap saran awal audit
+        // ("pakai ProviderBaseUrl, kecuali api.anthropic.com"):
+        // ProviderBaseUrl mengembalikan api.anthropic.com TANPA /v1
+        // karena SDK Anthropic menambahkan /v1/messages sendiri —
+        // tapi URL FETCH harus lengkap: GET {base}/v1/models.
+        // api.anthropic.com/v1/models adalah endpoint asli Anthropic;
+        // tanpa /v1 fetch-nya 404. Jadi di sini /v1 SELALU ditambah
+        // bila belum ada (termasuk api.anthropic.com).
+        std::string NormalizeModelsBaseUrl(const std::string &baseUrl)
+        {
+            std::string url = StripTrailingSlash(baseUrl);
+            if (url.size() < 3 || url.compare(url.size() - 3, 3, "/v1") != 0)
+                url += "/v1";
+            return url;
+        }
+
         bool FileExists(const std::string &path) { return access(path.c_str(), F_OK) == 0; }
         bool FileExecutable(const std::string &path) { return access(path.c_str(), X_OK) == 0; }
 
@@ -162,13 +180,21 @@ namespace AiAgent
             }
         }
 
-        // baseURL untuk opencode.json: pastikan ada suffix /v1, KECUALI
-        // host resmi api.anthropic.com (opencode/Anthropic sudah
-        // memakai /v1 sendiri). JANGAN tambah /chat/completions.
+        // baseURL untuk opencode.json — ATURAN PER TIPE (koreksi
+        // 30 Nov 16:40 WIB; aturan lama menambah /v1 untuk semua host
+        // kecuali api.anthropic.com, padahal itu salah untuk provider
+        // tipe Anthropic dengan host custom):
+        //  * OpenAI-compatible: baseURL HARUS berakhir /v1 (contoh
+        //    dok resmi: "https://llm.acme.example/v1"; package
+        //    openai-compatible menambahkan /chat/completions sendiri).
+        //  * Anthropic: baseURL TANPA /v1 (package anthropic
+        //    menambahkan /v1/messages sendiri; api.anthropic.com
+        //    maupun proxy custom sama saja).
+        // JANGAN tambah /chat/completions.
         std::string ProviderBaseUrl(const CustomProvider &p)
         {
             std::string url = StripTrailingSlash(p.baseUrl);
-            if (url.find("api.anthropic.com") != std::string::npos)
+            if (p.type == ProviderType::Anthropic)
                 return url;
             if (url.size() < 3 || url.compare(url.size() - 3, 3, "/v1") != 0)
                 url += "/v1";
@@ -388,7 +414,8 @@ namespace AiAgent
             if (p.baseUrl.empty())
                 continue;
             std::string key = GetProviderApiKeyFromJava(p.name);
-            std::vector<std::string> ids = FetchModelsFromEndpoint(p.baseUrl, key);
+            std::vector<std::string> ids =
+                FetchModelsFromEndpoint(p.baseUrl, key, p.type == ProviderType::Anthropic);
             for (auto &id : ids)
                 AddModel(list, p.name + "/" + id, p.name);
             if (ids.empty() && !g_lastDiscoverError.empty() && firstError.empty())
@@ -404,22 +431,50 @@ namespace AiAgent
     std::string LastDiscoverError() { return g_lastDiscoverError; }
 
     std::vector<std::string> FetchModelsFromEndpoint(const std::string &baseUrl,
-                                                     const std::string &apiKey)
+                                                     const std::string &apiKey, bool anthropic)
     {
+        // (SWEEP-A1, 30 Nov 16:49 WIB): perintah curl versi TAMPIL —
+        // key diganti "***" (atau tanpa header bila tidak ada key).
+        // Perintah ASLI ber-key (BuildCurlModelsCommand) hanya dipakai
+        // untuk dieksekusi via RunCapture, TIDAK PERNAH masuk string
+        // error / layar / logcat. g_lastDiscoverError ditampilkan di UI
+        // (Main.cpp) dan di-LOGE, jadi apa pun yang masuk ke sini harus
+        // bebas key.
+        auto redactedCmd = [&]() {
+            std::string url = StripTrailingSlash(baseUrl);
+            std::string cmd = "curl -s " + ShellQuote(NormalizeModelsBaseUrl(url) + "/models");
+            if (!apiKey.empty())
+            {
+                if (anthropic)
+                {
+                    cmd += " -H " + ShellQuote("x-api-key: ***");
+                    cmd += " -H " + ShellQuote("anthropic-version: 2023-06-01");
+                }
+                else
+                    cmd += " -H " + ShellQuote("Authorization: Bearer ***");
+            }
+            return cmd;
+        };
         g_lastDiscoverError.clear();
         std::vector<std::string> ids;
-        std::string url = StripTrailingSlash(baseUrl);
-        if (url.empty())
+        // Empty guard SEBELUM normalisasi: NormalizeModelsBaseUrl("")
+        // menghasilkan "/v1", jadi cek kosong harus di sini.
+        if (StripTrailingSlash(baseUrl).empty())
         {
             g_lastDiscoverError = "baseUrl is empty — set the server URL first.";
             return ids;
         }
+        // (AUDIT-OPENCODE P0-2): normalisasi dulu — tanpa /v1, server
+        // OpenAI-compatible menjawab 404 di GET /models.
+        std::string url = NormalizeModelsBaseUrl(baseUrl);
         // (1) Real HTTP via the Java bridge (gap-audit A1). "" = bridge
         // unavailable (injected mode) or request threw -> fall through
         // to the curl fallback below. "HTTP_<code>: ..." = the server
         // answered with an error — surface it, don't retry via curl.
         {
-            std::string out = HttpGet(url + "/models", apiKey);
+            // (AUDIT-OPENCODE P1-4): provider tipe Anthropic memakai
+            // header x-api-key, bukan Bearer (lihat HttpGet).
+            std::string out = HttpGet(url + "/models", apiKey, anthropic);
             if (!out.empty() && out.rfind("HTTP_", 0) != 0)
             {
                 std::vector<ModelInfo> tmp;
@@ -436,15 +491,17 @@ namespace AiAgent
         }
         // (2) Fallback: curl via popen (works when the phone has curl
         // and the lib runs injected, without Activity).
-        std::string cmd = BuildCurlModelsCommand(url, apiKey);
+        std::string cmd = BuildCurlModelsCommand(url, apiKey, anthropic);
         std::string out;
         int rc = RunCapture(cmd + " 2>/dev/null", out);
         if (rc != 0 || out.empty())
         {
+            // (SWEEP-A1): JANGAN pakai `cmd` (ber-key mentah) di sini —
+            // string ini tampil di layar + logcat. Pakai versi redacted.
             g_lastDiscoverError =
                 "No HTTP client succeeded for GET /models (curl missing or server unreachable). "
-                "Run this on the device/PC instead:\n" +
-                cmd;
+                "Run this on the device/PC instead (ganti *** dengan API key provider itu):\n" +
+                redactedCmd();
             return ids;
         }
         std::vector<ModelInfo> tmp;
@@ -454,12 +511,26 @@ namespace AiAgent
         return ids;
     }
 
-    std::string BuildCurlModelsCommand(const std::string &baseUrl, const std::string &apiKey)
+    // (SWEEP-A1): perintah ini MENGANDUNG API key mentah — hanya untuk
+    // dieksekusi via RunCapture di FetchModelsFromEndpoint. JANGAN
+    // pernah memasukkannya ke g_lastDiscoverError / UI / LOGE.
+    std::string BuildCurlModelsCommand(const std::string &baseUrl, const std::string &apiKey,
+                                       bool anthropic)
     {
         std::string url = StripTrailingSlash(baseUrl);
         std::string cmd = "curl -s " + ShellQuote(url + "/models");
         if (!apiKey.empty())
-            cmd += " -H " + ShellQuote("Authorization: Bearer " + apiKey);
+        {
+            // (AUDIT-OPENCODE P1-4): Anthropic memakai x-api-key +
+            // anthropic-version, bukan Bearer.
+            if (anthropic)
+            {
+                cmd += " -H " + ShellQuote("x-api-key: " + apiKey);
+                cmd += " -H " + ShellQuote("anthropic-version: 2023-06-01");
+            }
+            else
+                cmd += " -H " + ShellQuote("Authorization: Bearer " + apiKey);
+        }
         return cmd;
     }
 
@@ -489,8 +560,8 @@ namespace AiAgent
         // itu diteruskan sebagai env LIBTOOL_AI_API_KEY (in-memory, tidak
         // pernah ditulis ke file/log). BATASAN YANG DIKETAHUI: key sempat
         // terlihat di process list selama opencode jalan — itu cara kerja
-        // mekanisme {env:...} opencode; tidak ada jalur yang lebih aman
-        // di perangkat ini.
+        // array "env" natif 2.x di opencode.json; tidak ada jalur yang
+        // lebih aman di perangkat ini.
         std::string providerKey;
         auto slash = useModel.find('/');
         if (slash != std::string::npos)
@@ -544,20 +615,34 @@ namespace AiAgent
         j["$schema"] = "https://opencode.ai/config.json";
         if (!cfg.model.empty())
             j["model"] = cfg.model;
-        // 2.x plural form. apiKey is referenced as an env var, NOT
-        // written literally — opencode reads LIBTOOL_AI_API_KEY from
-        // the environment RunHeadless sets for the run.
+        // (AUDIT-OPENCODE P0-3, 30 Nov 16:34 WIB — DIVERIFIKASI dari
+        // dok resmi dev.opencode.ai/docs/providers + skema
+        // opencode.ai/config.json): bentuk NATIF 2.x. Skema
+        // Config.ProviderEncoded HANYA mengenal canonical / name /
+        // env / package / compatibility / settings / headers / body /
+        // models (additionalProperties: false) — bentuk lama (npm +
+        // options.apiKey "{env:...}") adalah bentuk 1.x; di bawah
+        // kunci jamak "providers" bentuk itu TIDAK terdokumentasi dan
+        // bisa diabaikan diam-diam oleh 2.4.2 (compat layer V2 hanya
+        // menjamin bentuk 1.x utuh, bukan hibrida). Kredensial kini
+        // dideklarasikan lewat "env": opencode membaca
+        // LIBTOOL_AI_API_KEY dari environment yang RunHeadless pasang
+        // saat run. "{env:...}" tidak lagi dipakai di sini (mekanisme
+        // itu sendiri tetap didukung opencode — hanya bukan cara natif
+        // 2.x untuk provider). Package natif 2.x (dok resmi):
+        // "@opencode/ai/providers/openai-compatible" dan
+        // "@opencode/ai/providers/anthropic".
         nlohmann::ordered_json providers = nlohmann::ordered_json::object();
         for (auto &p : cfg.providers)
         {
             if (p.name.empty())
                 continue;
             nlohmann::ordered_json prov;
-            prov["npm"] = p.type == ProviderType::Anthropic ? "@ai-sdk/anthropic"
-                                                             : "@ai-sdk/openai-compatible";
             prov["name"] = p.name;
-            prov["options"]["baseURL"] = ProviderBaseUrl(p);
-            prov["options"]["apiKey"] = "{env:LIBTOOL_AI_API_KEY}";
+            prov["env"] = nlohmann::ordered_json::array({"LIBTOOL_AI_API_KEY"});
+            prov["package"] = p.type == ProviderType::Anthropic ? "@opencode/ai/providers/anthropic"
+                                                                 : "@opencode/ai/providers/openai-compatible";
+            prov["settings"]["baseURL"] = ProviderBaseUrl(p);
             nlohmann::ordered_json models = nlohmann::ordered_json::object();
             for (auto &m : p.models)
                 if (!m.empty())

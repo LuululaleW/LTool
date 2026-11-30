@@ -301,16 +301,16 @@ Batasan (jujur, jangan dilewati):
 - Binary hasil unduhan mendarat di **folder aplikasi**
   (`getExternalFilesDir()/opencode/opencode`), **bukan** folder data game.
   Status "opencode: installed" di tab asli memeriksa
-  `<dataPath>/opencode/opencode` (folder game) — jadi setelah unduh dari
-  APK, tab asli masih menulis "NOT installed" sampai binary disalin manual
-  ke folder data game (butuh root/adb). Ini disengaja dan ditulis di UI.
+  `EffectiveOpencodePath()` — yang membaca path hasil instalasi dari Java
+  (SharedPreferences, bridge B2) — jadi setelah unduh dari APK, tab asli
+  langsung menulis "installed" tanpa perlu salin manual. Salin manual ke
+  folder data game HANYA diperlukan untuk **menjalankan** agent di mode
+  inject (proses game tidak bisa melihat folder aplikasi APK; lihat UI).
 - Download butuh izin `INTERNET` — sudah ditambahkan ke
   `AndroidManifest.xml` (temuan CODE-REVIEW: sebelumnya tidak ada!).
 - Tarball ~270 MB unpacked; unduhan memakai kuota/Wi‑Fi pengguna.
-- API key untuk provider custom/local **belum bisa diisi dari mana pun di
-  aplikasi** (tidak ada UI pengaturan; `AiAgentConfig` hanya helper
-  penyimpanan). Discover Models tanpa key hanya jalan bila server tidak
-  butuh auth. Lihat CODE-REVIEW.md.
+- API key provider custom diisi lewat dialog "Add a custom provider" di
+  tab AI Agent (disimpan di SharedPreferences, bukan di file).
 
 ---
 

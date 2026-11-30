@@ -44,11 +44,13 @@
 #include "ModMenuGenerator.h"
 #include "PatchPresets.h"
 #include "Patcher.h"
+#include "Tool/Disassembler.h"
 #include "Tool/Util.h"
 #include "Il2cpp/Il2cpp.h"
 #include "nlohmann/json.hpp"
 #include <algorithm>
 #include <cctype>
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -57,6 +59,7 @@
 #include <fstream>
 #include <jni.h>
 #include <sstream>
+#include <utility>
 
 namespace ModMenuGenerator
 {
@@ -93,18 +96,6 @@ std::string BytesToHexSpaced(const std::vector<uint8_t> &bytes)
         std::snprintf(buf, sizeof(buf), "%02X", bytes[i]);
         if (i)
             out += ' ';
-        out += buf;
-    }
-    return out;
-}
-
-std::string BytesToHexCompact(const std::vector<uint8_t> &bytes)
-{
-    std::string out;
-    char buf[4];
-    for (auto b : bytes)
-    {
-        std::snprintf(buf, sizeof(buf), "%02X", b);
         out += buf;
     }
     return out;
@@ -534,10 +525,21 @@ std::string GenerateLuaScriptGG(const std::string &projectName)
 
 } // namespace
 
-void AddFeature(MethodInfo *method, const char *patchKind, const char *patchValue)
+bool AddFeature(MethodInfo *method, const char *patchKind, const char *patchValue, std::string *reason)
 {
-    if (!method || !method->methodPointer || !patchKind)
-        return;
+    // (SWEEP-G11): tiap penolakan mengisi alasan supaya pemanggil bisa
+    // menampilkannya — dulu AddFeature void dan return diam-diam.
+    auto refuse = [reason](const char *msg) {
+        if (reason)
+            *reason = msg;
+        return false;
+    };
+    if (!method)
+        return refuse("Gagal: method null — tidak ada yang ditambahkan.");
+    if (!method->methodPointer)
+        return refuse("Gagal: method tidak punya methodPointer — tidak ada alamat untuk di-patch.");
+    if (!patchKind)
+        return refuse("Gagal: tidak ada jenis patch yang dipilih.");
 
     std::string kindStr = patchKind ? patchKind : "";
     std::string valueStr = patchValue ? patchValue : "";
@@ -601,8 +603,18 @@ void AddFeature(MethodInfo *method, const char *patchKind, const char *patchValu
     // 4. Rakit patch bytes (TANPA apply) + baca original bytes.
     std::vector<uint8_t> patchBytes;
     if (!BuildPatchBytes(method, kind, intValue, floatValue, retName, patchBytes))
-        return;
+        return refuse("Gagal: tidak bisa merakit patch bytes untuk return type method ini.");
     std::vector<uint8_t> origBytes(patchBytes.size(), 0);
+    // HARNESS (30 Nov, fix round 2): the old code memcpy'd straight from
+    // methodPointer. A stale pointer (method from an unloaded game /
+    // PROT_NONE page) segfaulted the UI thread (proven by
+    // tests-host/test_modmenu). Refuse when the code is not readable.
+    if (!Disassembler::IsReadable(method->methodPointer, patchBytes.size()))
+    {
+        LOGE("AddFeature refused: methodPointer %p unreadable (%zu bytes)", method->methodPointer,
+             patchBytes.size());
+        return refuse("Gagal: kode method tidak bisa dibaca (method mungkin dari game yang sudah tidak jalan).");
+    }
     std::memcpy(origBytes.data(), method->methodPointer, patchBytes.size());
 
     // 5. Offset terhadap base libil2cpp.so via dladdr() + alamat absolut.
@@ -673,10 +685,15 @@ void AddFeature(MethodInfo *method, const char *patchKind, const char *patchValu
         if (old.method == method)
         {
             old = f;
-            return;
+            if (reason)
+                *reason = "Diperbarui (method sudah ada di daftar — diganti).";
+            return true;
         }
     }
     g_features.push_back(std::move(f));
+    if (reason)
+        *reason = "Ditambahkan.";
+    return true;
 }
 
 void RemoveFeature(MethodInfo *method)
@@ -696,8 +713,68 @@ const std::vector<CollectedFeature> &Features()
     return g_features;
 }
 
+// ---- Jembatan analisis -> generator (Workstream 5, fix round 2) ----
+bool HasFeature(MethodInfo *method)
+{
+    if (!method)
+        return false;
+    for (auto &f : g_features)
+    {
+        if (f.method == method)
+            return true;
+    }
+    return false;
+}
+
+bool AddFeatureFromAnalysis(MethodInfo *method, const char *patchKind, const char *patchValue,
+                            std::string &status)
+{
+    if (!method || !method->methodPointer)
+    {
+        status = "Gagal: method tidak punya methodPointer — tidak ada alamat untuk di-patch.";
+        return false;
+    }
+    if (!patchKind || patchKind[0] == '\0')
+    {
+        status = "Gagal: tidak ada saran patch yang dipilih.";
+        return false;
+    }
+    bool existed = HasFeature(method);
+    std::string addReason;
+    if (!AddFeature(method, patchKind, patchValue, &addReason))
+    {
+        status = addReason.empty() ? "Gagal: generator menolak fitur ini (periksa preset / return type method)."
+                                   : addReason;
+        return false;
+    }
+    if (!HasFeature(method))
+    {
+        status = "Gagal: generator menolak fitur ini (periksa preset / return type method).";
+        return false;
+    }
+    // Cari fitur yang baru masuk untuk menyebut namanya di status.
+    std::string name;
+    for (auto &f : g_features)
+    {
+        if (f.method == method)
+        {
+            name = f.displayName + " -> " + f.resolvedKind +
+                   (f.patchValue.empty() ? "" : " = " + f.patchValue) + " @ " + f.offsetHex;
+            break;
+        }
+    }
+    status = (existed ? "Diperbarui di Mod Menu: " : "Ditambahkan ke Mod Menu: ") + name +
+             ". Buka tab Generator untuk Generate main.cpp / Lua.";
+    return true;
+}
+
 std::string GenerateMainCpp(const std::string &projectName)
 {
+    // (SWEEP-G2, 30 Nov 16:49 WIB): tanpa fitur, kembalikan "" seperti
+    // GenerateLuaScript — dulu main.cpp "kosong" (hanya Category_)
+    // tetap dihasilkan dan UI mengklaim "main.cpp siap."
+    if (g_features.empty())
+        return std::string();
     std::ostringstream out;
     std::string proj = SanitizeProjectName(projectName);
     std::string package;
@@ -1012,68 +1089,13 @@ std::string GenerateLuaScript(const std::string &projectName, LuaTarget target)
     return GenerateLuaScriptTool(projectName);
 }
 
-std::string GeneratePatchJson()
-{
-    nlohmann::ordered_json root;
-    root["generator"] = "Libtool 1.0-dev ModMenuGenerator (LGLTeam template style)";
-    root["license"] = "GPL-3.0-only (derivative of LGLTeam Android-Mod-Menu template)";
-    root["targetLibrary"] = "libil2cpp.so";
-    try
-    {
-        root["package"] = Il2cpp::getPackageName();
-    }
-    catch (...)
-    {
-        root["package"] = "unknown_package";
-    }
-    nlohmann::ordered_json arr = nlohmann::ordered_json::array();
-    for (const auto &f : g_features)
-    {
-        nlohmann::ordered_json j;
-        j["class"] = f.className;
-        j["method"] = f.methodName;
-        j["displayName"] = f.displayName;
-        j["libName"] = f.libName;
-        j["offset"] = f.offsetHex;
-        j["address"] = f.addressHex;
-        j["offsetRelative"] = f.offsetRelative;
-        j["hexBytes"] = f.hexBytes;
-        j["originalHexBytes"] = f.originalHexBytes;
-        j["returnType"] = f.returnType;
-        j["patchKind"] = f.patchKind;
-        j["resolvedKind"] = f.resolvedKind;
-        j["patchValue"] = f.patchValue;
-        j["patchBytesHex"] = BytesToHexCompact(f.patchBytes);
-        j["originalBytesHex"] = BytesToHexCompact(f.originalBytes);
-        arr.push_back(j);
-    }
-    root["features"] = arr;
-    return root.dump(2);
-}
+// (SWEEP-G26, 30 Nov 16:49 WIB): GeneratePatchJson() ikut DIHAPUS —
+// satu-satunya pemakai adalah SaveGenerated() yang sudah dihapus di
+// atas; grep 30 Nov 2026: 0 pemanggil tersisa di seluruh tree.
 
-bool SaveGenerated(const std::string &projectName, std::string &outPath)
-{
-    if (g_features.empty())
-        return false;
-    std::string proj = SanitizeProjectName(projectName);
-    std::string mainFile = "ModMenu_" + proj + "_main.cpp";
-    std::string jsonFile = "ModMenu_" + proj + "_patches.json";
-
-    {
-        Util::FileWriter w(mainFile);
-        if (!w.exists())
-            return false;
-        w.write(GenerateMainCpp(projectName).c_str());
-    }
-    {
-        Util::FileWriter w(jsonFile);
-        if (!w.exists())
-            return false;
-        w.write(GeneratePatchJson().c_str());
-    }
-    outPath = Il2cpp::getDataPath() + "/" + mainFile;
-    return true;
-}
+// (SWEEP-G26): SaveGenerated() DIHAPUS — tidak ada pemanggil di
+// seluruh tree; jalur tulis yang dipakai UI adalah
+// ExportGenerated()/ExportText() di bawah.
 
 // ---- Copy / Export (REDESIGN.md §9.4) ----
 
@@ -1150,14 +1172,18 @@ bool ExportText(const std::string &fileName, const std::string &content, std::st
     return true;
 }
 
-bool ExportGenerated(const std::string &projectName, std::string &outCppPath, std::string &outLuaPath)
+bool ExportGenerated(const std::string &projectName, std::string &outCppPath, std::string &outLuaPath,
+                     LuaTarget luaTarget)
 {
     if (g_features.empty())
         return false;
     std::string proj = SanitizeProjectName(projectName);
     if (!ExportText("ModMenu_" + proj + "_main.cpp", GenerateMainCpp(projectName), outCppPath))
         return false;
-    if (!ExportText("ModMenu_" + proj + ".lua", GenerateLuaScript(projectName), outLuaPath))
+    // (SWEEP-G3): teruskan target yang dipilih user (Tool / Game
+    // Guardian) — dulu selalu target Tool.
+    if (!ExportText("ModMenu_" + proj + (luaTarget == LuaTarget::GameGuardian ? "_gg.lua" : ".lua"),
+                    GenerateLuaScript(projectName, luaTarget), outLuaPath))
         return false;
     return true;
 }

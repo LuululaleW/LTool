@@ -9,14 +9,43 @@ namespace Util
     // https://stackoverflow.com/a/2328191
     void prependStringToBuffer(char *buffer, const char *string)
     {
+        if (!buffer || !string)
+            return;
         size_t string_length = strlen(string);
         size_t buffer_length = strlen(buffer);
         memmove(buffer + string_length, buffer, buffer_length + 1);
         memcpy(buffer, string, string_length);
     }
 
+    // HARNESS (30 Nov, fix round 2): the unbounded version above can
+    // overflow a fixed stack buffer when `string` is user-typed text
+    // (ClassesTab filter / patch text). The sized variant truncates the
+    // prefix to what fits and always NUL-terminates; use it for any
+    // buffer whose size is known (all ClassesTab call sites).
+    void prependStringToBufferSized(char *buffer, size_t bufferSize, const char *string)
+    {
+        if (!buffer || bufferSize == 0 || !string)
+            return;
+        buffer[bufferSize - 1] = '\0';
+        size_t buffer_length = std::strlen(buffer);
+        size_t string_length = std::strlen(string);
+        if (buffer_length >= bufferSize - 1)
+            return; // already full
+        const size_t room = bufferSize - 1 - buffer_length;
+        if (string_length > room)
+            string_length = room;
+        std::memmove(buffer + string_length, buffer, buffer_length + 1);
+        std::memcpy(buffer, string, string_length);
+    }
+
     std::string extractClassNameFromTypename(const char *typeName)
     {
+        // HARNESS: getName() can return null (method/class without a
+        // name); std::string{nullptr} is UB — libstdc++ throws
+        // std::logic_error and the uncaught throw terminates the app
+        // (proven standalone by tests-host). Treat null as "".
+        if (!typeName)
+            return std::string();
         std::string nameStr{typeName};
         size_t dotIndex = nameStr.find_last_of('.');
         size_t ltIndex = nameStr.find_first_of("<");
@@ -107,8 +136,17 @@ namespace ImGui
 {
     void ScrollWhenDraggingOnVoid_Internal(const ImVec2 &delta, ImGuiMouseButton mouse_button)
     {
-        ImGuiContext &g = *ImGui::GetCurrentContext();
-        ImGuiWindow *window = g.CurrentWindow;
+        // HARNESS (hardening, 30 Nov fix round 2): GetCurrentContext()
+        // is null before the first frame / after DestroyContext, and
+        // CurrentWindow is null outside a window — the old code
+        // dereferenced both unconditionally.
+        ImGuiContext *ctx = ImGui::GetCurrentContext();
+        if (!ctx)
+            return;
+        ImGuiWindow *window = ctx->CurrentWindow;
+        if (!window)
+            return;
+        ImGuiContext &g = *ctx;
         if (!window->DC.NavWindowHasScrollY)
         {
             return;
@@ -135,6 +173,9 @@ namespace ImGui
 
     bool IsItemHeld(float holdTime)
     {
+        // HARNESS (hardening): GImGui is null without a context.
+        if (!GImGui)
+            return false;
         ImGuiContext &g = *GImGui;
         if (ImGui::IsItemActive())
         {

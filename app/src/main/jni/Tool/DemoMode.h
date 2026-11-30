@@ -16,9 +16,15 @@
 // (butuh TouchScreenKeyboard dari game).
 //
 // Semua yang ditampilkan di sini diberi label "demo"/"contoh" dan
-// tombol Call/Patch TIDAK PERNAH menyentuh memori game — mereka hanya
-// menampilkan pesan bahwa aksinya tidak dijalankan. Jangan pura-pura
-// berhasil: itu aturan modul ini.
+// tombol Call/Patch TIDAK PERNAH menyentuh memori game — mereka
+// DINONAKTIFKAN tapi tetap terlihat, berlabel "(demo)". Jangan
+// pura-pura berhasil: itu aturan modul ini.
+//
+// PENGECUALIAN BRIDGE JAVA (fix round 2): DemoMode memakai
+// ModMenuGenerator::CopyToClipboard / ExportText — keduanya hanya
+// memanggil ClipboardHelper Java lewat bridge yang didaftarkan
+// Main.cpp, aman di proses APK sendiri, dan mengembalikan false
+// (bukan crash) bila bridge tidak ada (mode inject).
 //
 // Jalur normal (di dalam game) tidak disentuh modul ini sama sekali:
 // Main.cpp hanya bercabang `if (Demo::IsDemoMode())` ke fungsi-fungsi
@@ -51,6 +57,16 @@ void DrawTools();
 // Tab ESP: panel toggle contoh (state disimpan di modul ini).
 void DrawEspSettings();
 
+// Persistensi demo (fix round 2, follow-up workstream 3): pengaturan ESP
+// demo + UI Tools demo (split layout, urutan, favorit, class terpilih)
+// tersimpan di SharedPreferences lewat LibtoolPrefs (bridge di Main.cpp —
+// pengecualian yang sama seperti InstallOpencodeViaJava). Load dipanggil
+// dari on_init (cabang demo); Save dipanggil saat nilai berubah di panel.
+void SaveEspSettings();
+void LoadEspSettings();
+void SaveDemoUiSettings();
+void LoadDemoUiSettings();
+
 // Overlay tiap frame (ganti Esp::Collect()+Esp::Draw() di demo):
 // 2 entity contoh (box + skeleton estimasi + health bar + nama +
 // jarak) yang melayang pelan. Dipanggil sesudah ImGui::NewFrame().
@@ -78,5 +94,14 @@ void DrawAiTab();
 // "Mengunduh…", "installed: <path>", atau "FAILED: <alasan>".
 bool InstallOpencodeViaJava();
 std::string GetOpencodeInstallStatus();
+
+// Jembatan simpan/load JSON demo (diimplementasi di Main.cpp, lewat
+// LibtoolPrefs/SharedPreferences): dokumen ESP demo + UI Tools demo.
+// Save* false bila tidak ada Activity; Load* mengembalikan "" bila
+// belum pernah disimpan (pemanggil memakai default).
+bool SaveEspJsonViaJava(const std::string &json);
+std::string LoadEspJsonViaJava();
+bool SaveDemoUiJsonViaJava(const std::string &json);
+std::string LoadDemoUiJsonViaJava();
 
 } // namespace Demo

@@ -44,12 +44,20 @@ public class ImGuiInputConnection extends BaseInputConnection {
         return super.commitText(text, newCursorPosition);
     }
 
+    // J3 (SWEEP): tiap DEL dikirim DOWN + UP — seperti Enter di
+    // performEditorAction. DOWN saja membuat Backspace "nyangkut"
+    // (io.AddKeyEvent(key, true) tanpa pasangan false di native).
+    private void sendDel(int keyCode) {
+        NativeMethods.onKeyEvent(keyCode, KeyEvent.ACTION_DOWN, 0);
+        NativeMethods.onKeyEvent(keyCode, KeyEvent.ACTION_UP, 0);
+    }
+
     @Override
     public boolean setComposingText(CharSequence text, int newCursorPosition) {
         String s = text == null ? "" : text.toString();
         // Ganti span komposisi lama: hapus dulu, lalu ketik yang baru.
         for (int i = 0; i < lastComposing.length(); i++) {
-            NativeMethods.onKeyEvent(KeyEvent.KEYCODE_DEL, KeyEvent.ACTION_DOWN, 0);
+            sendDel(KeyEvent.KEYCODE_DEL);
         }
         lastComposing = s;
         if (!s.isEmpty()) {
@@ -64,13 +72,22 @@ public class ImGuiInputConnection extends BaseInputConnection {
         return super.finishComposingText();
     }
 
+    // J10 (SWEEP): IME ditutup (mis. tombol BACK) — Android memanggil
+    // closeConnection; beri tahu native supaya SyncKeyboardWithImGui
+    // memanggil showSoftInput ulang bila InputText masih aktif.
+    @Override
+    public void closeConnection() {
+        NativeMethods.onKeyboardClosed();
+        super.closeConnection();
+    }
+
     @Override
     public boolean deleteSurroundingText(int beforeLength, int afterLength) {
         for (int i = 0; i < beforeLength; i++) {
-            NativeMethods.onKeyEvent(KeyEvent.KEYCODE_DEL, KeyEvent.ACTION_DOWN, 0);
+            sendDel(KeyEvent.KEYCODE_DEL);
         }
         for (int i = 0; i < afterLength; i++) {
-            NativeMethods.onKeyEvent(KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.ACTION_DOWN, 0);
+            sendDel(KeyEvent.KEYCODE_FORWARD_DEL);
         }
         return super.deleteSurroundingText(beforeLength, afterLength);
     }

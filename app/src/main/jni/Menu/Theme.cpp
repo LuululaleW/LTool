@@ -21,12 +21,18 @@ const char *kPresetNames[(int)Preset::Count] = {
 
 // MenuTheme.COLOR_NAMES / COLOR_VALUES, same order (MenuTheme_0_mwea.java).
 const char *kAccentColorNames[10] = {
-    "Cyan", "Blue", "Purple", "Pink", "Red", "Orange", "Yellow", "Green", "White", "Black",
+    "Cyan", "Blue", "Purple", "Pink", "Red", "Orange", "Yellow", "Green", "White", "Slate",
 };
 const uint32_t kAccentColorValues[10] = {
     0x00E5FF, 0x2979FF, 0xD500F9, 0xF50057, 0xFF1744,
-    0xFF9100, 0xFFEA00, 0x00E676, 0xFFFFFF, 0x000000,
+    0xFF9100, 0xFFEA00, 0x00E676, 0xFFFFFF, 0x78909C,
 };
+// NOTE (fix round 2, REDESIGN §14): index 9 was Black #000000 in the
+// MenuTheme reference — as an accent it is INVISIBLE on every dark
+// preset (border / scrollbar / accent wash all vanish). Replaced by
+// Slate #78909C (muted blue-grey, still dark, but visible). Deliberate
+// deviation from the reference; revert to 0x000000/"Black" if the user
+// explicitly wants a no-accent choice.
 
 // MenuTheme.BG_NAMES; values are MenuTheme.bgColor() per base.
 const char *kBgBaseNames[4] = {
@@ -129,7 +135,7 @@ struct Palette
     uint32_t textFaint; // faintest text (hints)
     uint32_t muted;     // legacy alias for secondary text (kept for compat)
     uint32_t border;    // window / frame borders
-    float borderAlpha;  // border opacity (Royal Violet uses 0.60; BUG 3 — 0.20 was invisible on HP)
+    float borderAlpha;  // border opacity (Royal Violet uses 0.65; BUG 3 — 0.20 was invisible on HP)
     uint32_t header;    // header / tab base
     uint32_t scrollbar; // scrollbar grab base
 };
@@ -197,7 +203,8 @@ Palette FromRef(const RefPalette &r)
 //   header violet #6D4FC2 (used as HeaderActive / TabActive tint base via
 //   `header`). Gold #FFD479 is used sparingly (accent2): tab-active
 //   underline feel via TabActive + gold text highlights, never as a
-//   main fill. Border is violet at 0.60 alpha (BUG 3 — was a 0.20 hairline, invisible on HP).
+//   main fill. Border is violet at 0.65 alpha (fix round 2, §14: was 0.60;
+//   BUG 3 — was a 0.20 hairline, invisible on HP).
 constexpr Palette kRoyalViolet = {
     0x0E0A18, // bg (app background)
     0x1D1629, // windowBg (top of window gradient #1D1629 -> #171222)
@@ -212,21 +219,26 @@ constexpr Palette kRoyalViolet = {
     0xF2EEFB, // text primary
     0xB7AEC9, // text secondary
     0x8A8098, // text dim
-    0x5D5470, // text faint
+    0x7E7391, // text faint (fix round 2, §14: was #5D5470, 2.47:1 on
+              // windowBg — below the 3.0 floor for hint text; now 3.96:1)
     0xB7AEC9, // muted (= secondary)
     0x9B7FF0, // border (violet hairline)
-    0.60f,    // borderAlpha (BUG 3: was 0.20 — with a 1px border the
-              // default theme's border was effectively invisible on HP)
+    0.65f,    // borderAlpha (fix round 2, §14: was 0.60 — border vs
+              // windowBg 2.84:1, just under the 3.0 UI target; now 3.10:1.
+              // BUG 3: was 0.20 — with a 1px border the default theme's
+              // border was effectively invisible on HP)
     0x2A2050, // header (header bar gradient top #2A2050 -> #1E1736)
     0x9B7FF0, // scrollbar
 };
 
 constexpr Palette kGraphiteGold = {
     0x0D1117, // bg
-    0x0D1117, // windowBg (= bg, no elevation split in this preset)
+    0x11161D, // windowBg (fix round 2, §14: was = bg #0D1117 — no
+              // elevation split, window indistinguishable from app bg)
     0x161B22, // panel
     0x1F2733, // raised
-    0x1F2733, // frame
+    0x12161D, // frame (fix round 2, §14: was = raised #1F2733 — input
+              // fields indistinguishable from raised cards; now recessed)
     0x2EE6A8, // accent emerald
     0x1FBF8A, // accentDeep
     0x7DF0C8, // lavender (bright emerald tint for this preset)
@@ -234,10 +246,11 @@ constexpr Palette kGraphiteGold = {
     0xFF5C5C, // danger
     0xE6EDF3, // text
     0x8B949E, // textSecondary
-    0x6E7781, // textDim
-    0x484F58, // textFaint
+    0x7B848F, // textDim (fix round 2, §14: was #6E7781, 4.16:1 -> 4.79:1)
+    0x6B7480, // textFaint (fix round 2, §14: was #484F58, 2.28:1 -> 3.84:1)
     0x8B949E, // muted
-    0x2A3340, // border
+    0x5A6B80, // border (fix round 2, §14: was #2A3340, 1.48:1 vs
+              // windowBg — effectively invisible; now 3.33:1)
     1.0f,     // borderAlpha
     0x1C2530, // header
     0x2EE6A8, // scrollbar
@@ -245,10 +258,10 @@ constexpr Palette kGraphiteGold = {
 
 constexpr Palette kMidnightEmerald = {
     0x070D16, // bg (deeper blue-black)
-    0x070D16, // windowBg
+    0x0A121D, // windowBg (fix round 2, §14: was = bg — no elevation split)
     0x0E1A26, // panel
     0x16283A, // raised
-    0x16283A, // frame
+    0x0C1826, // frame (fix round 2, §14: was = raised — now recessed)
     0x2EE6A8, // accent emerald
     0x1FBF8A, // accentDeep
     0x7DF0C8, // lavender
@@ -256,10 +269,10 @@ constexpr Palette kMidnightEmerald = {
     0xFF5C5C, // danger
     0xE6EDF3, // text
     0x7E93A8, // textSecondary
-    0x5F7285, // textDim
-    0x3D4E60, // textFaint
+    0x6E8296, // textDim (fix round 2, §14: was #5F7285, 3.93:1 -> 4.74:1)
+    0x63768A, // textFaint (fix round 2, §14: was #3D4E60, 2.28:1 -> 4.02:1)
     0x7E93A8, // muted
-    0x1E3448, // border
+    0x546B84, // border (fix round 2, §14: was #1E3448, 1.52:1 -> 3.41:1)
     1.0f,     // borderAlpha
     0x122334, // header
     0x2EE6A8, // scrollbar
@@ -267,10 +280,10 @@ constexpr Palette kMidnightEmerald = {
 
 constexpr Palette kEmberSlate = {
     0x141210, // bg (warm slate)
-    0x141210, // windowBg
+    0x1A1712, // windowBg (fix round 2, §14: was = bg — no elevation split)
     0x1E1B17, // panel
     0x2B2620, // raised
-    0x2B2620, // frame
+    0x191512, // frame (fix round 2, §14: was = raised — now recessed)
     0xFFD479, // accent gold-led
     0xE8A93C, // accentDeep (deep gold)
     0xFFE1A1, // lavender (bright gold tint for this preset)
@@ -278,10 +291,10 @@ constexpr Palette kEmberSlate = {
     0xFF6B4A, // danger ember
     0xF2EDE6, // text
     0x9A8F83, // textSecondary
-    0x77695C, // textDim
-    0x54493E, // textFaint
+    0x94866F, // textDim (fix round 2, §14: was #77695C, 3.52:1 -> 5.02:1)
+    0x7A6C5C, // textFaint (fix round 2, §14: was #54493E, 2.14:1 -> 3.51:1)
     0x9A8F83, // muted
-    0x3A322A, // border
+    0x7A6A58, // border (fix round 2, §14: was #3A322A, 1.49:1 -> 3.43:1)
     1.0f,     // borderAlpha
     0x282219, // header
     0xFFD479, // scrollbar
@@ -298,42 +311,65 @@ constexpr Palette kEmberSlate = {
 constexpr RefPalette kRefPresets[7] = {
     // 1. Cyber Plexus — accent #00E5FF (COLOR_VALUES[0]), text WHITE,
     //    fx #00E5FF, PLEXUS, COLOR_ACCENT, BORDER_STATIC, 5/50/5, bgBase 0.
-    {0x0A0F18, 0x00E5FF, 0x00A8C4, 0x7DF3FF, 0xFFFFFF, 0xB9C9D6, 0x7E93A8, 0x4E6172,
-     0xFFD479, 0xFF5C5C, 0.35f, AnimatedBg::Style::Plexus, AnimatedBg::ColorMode::Accent,
+    //    Fix round 2 (§14): faint #4E6172 -> #71859A (2.34:1 -> 3.95:1),
+    //    borderAlpha 0.35 -> 0.55 (border 2.41:1 -> 3.95:1).
+    {0x0A0F18, 0x00E5FF, 0x00A8C4, 0x7DF3FF, 0xFFFFFF, 0xB9C9D6, 0x7E93A8, 0x71859A,
+     0xFFD479, 0xFF5C5C, 0.55f, AnimatedBg::Style::Plexus, AnimatedBg::ColorMode::Accent,
      AnimatedBg::BorderStyle::Static, 5, 50, 5, 0x00E5FF},
     // 2. Hacker Matrix — accent #00E676 (COLOR_VALUES[7]), text #00E676
     //    (green text, faithful to the reference), fx #00E676, MATRIX,
     //    COLOR_CUSTOM, BORDER_NONE, 7/80/8, bgBase 3 (Pitch Black).
-    {0x000000, 0x00E676, 0x00A854, 0x7DFFB0, 0x00E676, 0x00B45E, 0x007A40, 0x004D28,
+    //    Fix round 2 (§14): dim #007A40 -> #009E58 (3.23:1 -> 5.05:1),
+    //    faint #004D28 -> #007A44 (1.75:1 -> 3.24:1). Border stays
+    //    BORDER_NONE by design (borderAlpha 0.0).
+    {0x000000, 0x00E676, 0x00A854, 0x7DFFB0, 0x00E676, 0x00B45E, 0x009E58, 0x007A44,
      0xFFD479, 0xFF1744, 0.0f, AnimatedBg::Style::Matrix, AnimatedBg::ColorMode::Custom,
      AnimatedBg::BorderStyle::None, 7, 80, 8, 0x00E676},
     // 3. Neon Bubbles — accent #F50057 (COLOR_VALUES[3]), text WHITE,
-    //    fx #F50057, BUBBLES, COLOR_RAINBOW, BORDER_STATIC, 4/30/4, bgBase 0.
-    {0x0A0F18, 0xF50057, 0xB3003F, 0xFF7DAD, 0xFFFFFF, 0xD8B9C6, 0x9A7E8C, 0x5F4A55,
-     0xFFD479, 0xFF5C5C, 0.35f, AnimatedBg::Style::Bubbles, AnimatedBg::ColorMode::Rainbow,
+    //    fx #F50057, BUBBLES, BORDER_STATIC, 4/30/4, bgBase 0.
+    //    Fix round 2 (§14): colour mode RAINBOW -> ACCENT. The reference
+    //    mode cycled the full spectrum (saturated green/magenta/cyan
+    //    bubbles at once on a dark blue bg) — exactly the "nabrak, sakit
+    //    mata" in the HP screenshots. Bubbles now follow the pink accent
+    //    (single hue family). dim #9A7E8C -> #A88C9A (4.10 -> 4.92),
+    //    faint #5F4A55 -> #8A6E7D (1.86 -> 3.29), borderAlpha 0.35 -> 0.75
+    //    (pink is dark in luminance terms; border 1.32:1 -> 2.42:1).
+    {0x0A0F18, 0xF50057, 0xB3003F, 0xFF7DAD, 0xFFFFFF, 0xD8B9C6, 0xA88C9A, 0x8A6E7D,
+     0xFFD479, 0xFF5C5C, 0.75f, AnimatedBg::Style::Bubbles, AnimatedBg::ColorMode::Accent,
      AnimatedBg::BorderStyle::Static, 4, 30, 4, 0xF50057},
     // 4. Clean Minimalist — accent #FFFFFF (COLOR_VALUES[8]), text WHITE,
     //    fx #FFFFFF, CLEAN, COLOR_ACCENT, BORDER_STATIC, 5/50/5, bgBase 3.
-    {0x000000, 0xFFFFFF, 0xC9C9C9, 0xFFFFFF, 0xFFFFFF, 0xC9C9C9, 0x8A8A8A, 0x555555,
-     0xFFD479, 0xFF5C5C, 0.35f, AnimatedBg::Style::Clean, AnimatedBg::ColorMode::Accent,
+    //    Fix round 2 (§14): faint #555555 -> #7A7A7A (2.36:1 -> 4.10:1),
+    //    borderAlpha 0.35 -> 0.55 (border 3.25:1 -> 6.09:1).
+    {0x000000, 0xFFFFFF, 0xC9C9C9, 0xFFFFFF, 0xFFFFFF, 0xC9C9C9, 0x8A8A8A, 0x7A7A7A,
+     0xFFD479, 0xFF5C5C, 0.55f, AnimatedBg::Style::Clean, AnimatedBg::ColorMode::Accent,
      AnimatedBg::BorderStyle::Static, 5, 50, 5, 0xFFFFFF},
     // 5. Hexagon Sci-Fi — accent #FFEA00 (COLOR_VALUES[6]), text WHITE,
     //    fx #FFEA00, HEX, COLOR_ACCENT, BORDER_STATIC, 5/50/5, bgBase 3.
-    {0x000000, 0xFFEA00, 0xBFA800, 0xFFF77D, 0xFFFFFF, 0xD8D2A8, 0x9A9268, 0x5F5A3E,
-     0xFFD479, 0xFF5C5C, 0.35f, AnimatedBg::Style::Hex, AnimatedBg::ColorMode::Accent,
+    //    Fix round 2 (§14): faint #5F5A3E -> #837C58 (2.53:1 -> 4.18:1),
+    //    borderAlpha 0.35 -> 0.55 (border 2.82:1 -> 5.10:1).
+    {0x000000, 0xFFEA00, 0xBFA800, 0xFFF77D, 0xFFFFFF, 0xD8D2A8, 0x9A9268, 0x837C58,
+     0xFFD479, 0xFF5C5C, 0.55f, AnimatedBg::Style::Hex, AnimatedBg::ColorMode::Accent,
      AnimatedBg::BorderStyle::Static, 5, 50, 5, 0xFFEA00},
     // 6. Retro Synthwave — accent #D500F9 (COLOR_VALUES[2]), text WHITE,
-    //    fx #D500F9, SYNTH, COLOR_RAINBOW, BORDER_GRADIENT, 5/50/5,
+    //    fx #D500F9, SYNTH, BORDER_GRADIENT, 5/50/5,
     //    bgBase 1 (Deep Purple). titleStyle 1 in the reference (title
     //    styling is not ported — ImGui has no title-style slot).
-    {0x100A1A, 0xD500F9, 0x9D00B8, 0xE87DFF, 0xFFFFFF, 0xD2B9E0, 0x9678AC, 0x5A4666,
-     0xFFD479, 0xFF5C5C, 0.50f, AnimatedBg::Style::Synth, AnimatedBg::ColorMode::Rainbow,
+    //    Fix round 2 (§14): colour mode RAINBOW -> ACCENT (same reason
+    //    as Neon Bubbles — full-spectrum synth grid + purple accent
+    //    clashed). dim #9678AC -> #A486B8 (4.11 -> 4.92),
+    //    faint #5A4666 -> #866A96 (1.84 -> 3.33), borderAlpha 0.50 -> 0.75
+    //    (border 1.76:1 -> 2.63:1; purple is luminance-dark, see §14).
+    {0x100A1A, 0xD500F9, 0x9D00B8, 0xE87DFF, 0xFFFFFF, 0xD2B9E0, 0xA486B8, 0x866A96,
+     0xFFD479, 0xFF5C5C, 0.75f, AnimatedBg::Style::Synth, AnimatedBg::ColorMode::Accent,
      AnimatedBg::BorderStyle::Gradient, 5, 50, 5, 0xD500F9},
     // 7. Zeus Lightning — accent #00E5FF (COLOR_VALUES[0]), text WHITE,
     //    fx #00E5FF, LIGHTNING, COLOR_CUSTOM, BORDER_PULSE, 6/50/10,
     //    bgBase 0. titleStyle 2 in the reference (not ported, see above).
-    {0x0A0F18, 0x00E5FF, 0x00A8C4, 0x7DF3FF, 0xFFFFFF, 0xB9C9D6, 0x7E93A8, 0x4E6172,
-     0xFFD479, 0xFF5C5C, 0.50f, AnimatedBg::Style::Lightning, AnimatedBg::ColorMode::Custom,
+    //    Fix round 2 (§14): faint #4E6172 -> #71859A (2.34:1 -> 3.95:1),
+    //    borderAlpha 0.50 -> 0.65 (border 3.49:1 -> 4.90:1).
+    {0x0A0F18, 0x00E5FF, 0x00A8C4, 0x7DF3FF, 0xFFFFFF, 0xB9C9D6, 0x7E93A8, 0x71859A,
+     0xFFD479, 0xFF5C5C, 0.65f, AnimatedBg::Style::Lightning, AnimatedBg::ColorMode::Custom,
      AnimatedBg::BorderStyle::Pulse, 6, 50, 10, 0x00E5FF},
 };
 
@@ -370,8 +406,8 @@ Palette PaletteFor(Preset preset)
             bgIdx = 3;
         const uint32_t bg = kBgBaseValues[bgIdx];
         const RefPalette c{bg, accent, Darken(accent, 0.25f), Lighten(accent, 0.45f),
-                           0xF2EEFB, 0xB7AEC9, 0x8A8098, 0x5D5470,
-                           0xFFD479, 0xFF5C5C, 0.35f,
+                           0xF2EEFB, 0xB7AEC9, 0x9A90A8, 0x7E7391,
+                           0xFFD479, 0xFF5C5C, 0.55f,
                            AnimatedBg::Style::Plexus, AnimatedBg::ColorMode::Accent,
                            AnimatedBg::BorderStyle::Static, 5, 50, 5, accent};
         return FromRef(c);
@@ -471,13 +507,20 @@ void Apply(ImGuiStyle &style, Preset preset)
     c[ImGuiCol_SliderGrabActive] = accentDeep;
     // Buttons: raised card base, accent wash on hover, deep accent pressed.
     // Gold (accent2) is NOT a button fill — it stays a sparing highlight.
+    // Fix round 2 (§14): hover/active washes thinned (0.35 -> 0.30,
+    // 0.60 -> 0.50) — with bright accents (white #FFFFFF, yellow #FFEA00)
+    // the old washes lifted the button so far toward the accent that the
+    // theme text on top fell to ~3.0:1 (Clean Minimalist, Hacker Matrix).
+    // Now >= 3.39:1 on every preset, hover feedback still visible.
     c[ImGuiCol_Button] = raised;
-    c[ImGuiCol_ButtonHovered] = ImVec4(accent.x, accent.y, accent.z, 0.35f);
-    c[ImGuiCol_ButtonActive] = ImVec4(accentDeep.x, accentDeep.y, accentDeep.z, 0.60f);
+    c[ImGuiCol_ButtonHovered] = ImVec4(accent.x, accent.y, accent.z, 0.30f);
+    c[ImGuiCol_ButtonActive] = ImVec4(accentDeep.x, accentDeep.y, accentDeep.z, 0.50f);
     // Headers (collapsing headers, selectable rows): header base, accent when active.
+    // Fix round 2 (§14): same thinning (0.25 -> 0.20 hover, 0.45 -> 0.35
+    // active) — green Matrix text on a green active header was 2.7:1.
     c[ImGuiCol_Header] = header;
-    c[ImGuiCol_HeaderHovered] = ImVec4(accent.x, accent.y, accent.z, 0.25f);
-    c[ImGuiCol_HeaderActive] = ImVec4(accent.x, accent.y, accent.z, 0.45f);
+    c[ImGuiCol_HeaderHovered] = ImVec4(accent.x, accent.y, accent.z, 0.20f);
+    c[ImGuiCol_HeaderActive] = ImVec4(accent.x, accent.y, accent.z, 0.35f);
     // Separators / resize grips.
     c[ImGuiCol_Separator] = border;
     c[ImGuiCol_SeparatorHovered] = ImVec4(accent.x, accent.y, accent.z, 0.60f);
@@ -506,7 +549,7 @@ void Apply(ImGuiStyle &style, Preset preset)
     c[ImGuiCol_PlotLinesHovered] = accent2;
     c[ImGuiCol_PlotHistogram] = accent;
     c[ImGuiCol_PlotHistogramHovered] = accent2;
-    c[ImGuiCol_TextSelectedBg] = ImVec4(accent.x, accent.y, accent.z, 0.35f);
+    c[ImGuiCol_TextSelectedBg] = ImVec4(accent.x, accent.y, accent.z, 0.30f); // fix round 2 (§14): was 0.35
     c[ImGuiCol_DragDropTarget] = accent2;
     c[ImGuiCol_NavHighlight] = accent;
     c[ImGuiCol_NavWindowingHighlight] = ImVec4(accent.x, accent.y, accent.z, 0.70f);

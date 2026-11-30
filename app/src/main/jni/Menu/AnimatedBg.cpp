@@ -131,7 +131,12 @@ float SpeedMul() { return Clamp(g_config.speed / 5.0f, 0.2f, 2.5f); } // NetView
 float GlowMul() { return Clamp(g_config.glow / 4.0f, 0.0f, 2.5f); }   // NetView: glow/4, 0..2.5
 
 // NetView.getSpinColor(): hue from the angle around the centre + time,
-// S=0.85, V=1. The hue rotates smoothly because `time` is continuous.
+// S=0.62, V=0.88. Fix round 2 (REDESIGN §14): the reference used S=0.85,
+// V=1.0 — full-saturation spectrum. On a dark menu that reads as neon
+// green/magenta/cyan bubbles all at once (HP screenshots 14:09 WIB:
+// "nabrak, sakit mata"). The muted spectrum below still cycles through
+// hues, but no single particle ever hits full neon — the background stays
+// behind the menu instead of fighting it.
 ImVec4 SpinColor(float x, float y, float cx, float cy, float time)
 {
     if (!std::isfinite(time))
@@ -148,7 +153,7 @@ ImVec4 SpinColor(float x, float y, float cx, float cy, float time)
     if (hue >= 1.0f)
         hue = 0.999f;
     float r = 0.0f, g = 0.0f, b = 0.0f;
-    ImGui::ColorConvertHSVtoRGB(hue, 0.85f, 1.0f, r, g, b);
+    ImGui::ColorConvertHSVtoRGB(hue, 0.62f, 0.88f, r, g, b); // §14: was S=0.85, V=1.0
     return ImVec4(r, g, b, 1.0f);
 }
 
@@ -214,7 +219,7 @@ void DrawAurora(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
     // single choke point for a per-frame draw call.
     if (!(radius > 0.0f) || !std::isfinite(radius))
         return;
-    const float aAlpha = 25.0f * Clamp(GlowMul(), 0.2f, 1.5f) * fade;
+    const float aAlpha = 18.0f * Clamp(GlowMul(), 0.2f, 1.5f) * fade; // §14: was 25.0f — the aurora disc (huge magenta halo in the HP screenshots) dominated the screen at glow 5
     if (aAlpha < 0.5f)
         return;
     // 10 rings, alpha ~ (1 - r/R)^2 — smooth falloff, no hard edge.
@@ -301,7 +306,7 @@ void DrawPlexus(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
                 continue;
             const float dist = std::sqrt(dSq);
             const float t = 1.0f - dist / maxDist;
-            const int alpha = (int)(t * t * 190.0f * fade);
+            const int alpha = (int)(t * t * 150.0f * fade); // §14: was 190 — plexus lines were near-opaque neon
             if (alpha < 2)
                 continue;
             draw->AddLine(g_particles[i].pos, g_particles[j].pos,
@@ -334,19 +339,22 @@ void DrawBubbles(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
     {
         const Particle &p = g_particles[i];
         const float r = 2.5f + p.size * 2.8f;
-        const int alpha = (int)((60.0f + (p.size / 4.6f) * 110.0f) * fade);
+        // §14: fill was 60 + size/4.6*110 (max ~170) + outline +90 (max
+        // 255, fully opaque ring) — bubbles rendered as solid neon balls.
+        // Now max ~130 fill, outline +55, specular 120: translucent, not solid.
+        const int alpha = (int)((50.0f + (p.size / 4.6f) * 80.0f) * fade);
         const ImVec4 c = ColorFor(p.pos.x, p.pos.y, cx, cy, time);
         draw->AddCircleFilled(p.pos, r, ToU32(ImVec4(c.x, c.y, c.z, alpha / 255.0f)), 24);
         draw->AddCircle(p.pos, r,
-                        ToU32(ImVec4(c.x, c.y, c.z, Clamp(alpha + 90, 0, 255) / 255.0f)),
+                        ToU32(ImVec4(c.x, c.y, c.z, Clamp(alpha + 55, 0, 255) / 255.0f)),
                         24, 1.5f);
         if (r > 4.0f)
         {
             // White specular arc + dot, like NetView's highlight.
             draw->PathArcTo(p.pos, r * 0.75f, 200.0f * kPi / 180.0f, 260.0f * kPi / 180.0f, 12);
-            draw->PathStroke(IM_COL32(255, 255, 255, (int)(160 * fade)), false, r * 0.15f);
+            draw->PathStroke(IM_COL32(255, 255, 255, (int)(120 * fade)), false, r * 0.15f);
             draw->AddCircleFilled(ImVec2(p.pos.x - r * 0.4f, p.pos.y + r * 0.5f), r * 0.15f,
-                                  IM_COL32(255, 255, 255, (int)(160 * fade)), 8);
+                                  IM_COL32(255, 255, 255, (int)(120 * fade)), 8);
         }
     }
 }
@@ -393,8 +401,12 @@ void DrawHex(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
     const float hexH = std::sqrt(3.0f) * r;
     if (!(hexH > 0.0f))
         return;
-    const int cols = (int)((double)w / ((double)r * 1.5) + 2.0);
-    const int rows = (int)((double)h / (double)hexH + 2.0);
+    // A3 (harness, fix round 2): clamp in double BEFORE casting — a 1e30
+    // rect made (int)(w / r) overflow (UBSan float-cast-overflow).
+    const double colsD = (double)w / ((double)r * 1.5) + 2.0;
+    const double rowsD = (double)h / (double)hexH + 2.0;
+    const int cols = colsD > 256.0 ? 256 : (colsD <= 0.0 ? 0 : (int)colsD);
+    const int rows = rowsD > 256.0 ? 256 : (rowsD <= 0.0 ? 0 : (int)rowsD);
     if (cols <= 0 || rows <= 0)
         return;
     // Hard cap: real phone screens need at most ~30x60 cells at r=16;
@@ -409,7 +421,7 @@ void DrawHex(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
             const float hcx = min.x + c * r * 1.5f;
             const float hcy = min.y + rw * hexH + ((c % 2 == 0) ? 0.0f : hexH * 0.5f);
             const float scan = std::sin(time * 2.0f * SpeedMul() - (hcx + hcy) * 0.005f);
-            const int alpha = (int)((30.0f + (scan * 0.5f + 0.5f) * 160.0f) * fade);
+            const int alpha = (int)((25.0f + (scan * 0.5f + 0.5f) * 120.0f) * fade); // §14: was 30 + scan*160 (max 190)
             const ImVec4 col = ColorFor(hcx, hcy, cx, cy, time);
             for (int k = 0; k < 6; k++)
             {
@@ -447,11 +459,14 @@ void DrawMatrix(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
                            : (40.0f - (float)NumDots() * 0.22f);
     if (!(cell > 0.0f) || !std::isfinite(cell))
         return;
-    int cols = (w / cell) < 4.0f ? 4 : (int)(w / cell);
-    // BUG 1: an extreme width could queue thousands of columns (and
-    // thousands of AddText calls) in one frame. Cap the rain width.
-    if (cols > 512)
-        cols = 512;
+    // A2 (harness, fix round 2): clamp in float BEFORE casting — (int)(w/cell)
+    // on a 1e30 rect overflows (UBSan float-cast-overflow).
+    float colsF = w / cell;
+    if (!(colsF > 0.0f))
+        colsF = 4.0f;
+    if (colsF > 512.0f)
+        colsF = 512.0f;
+    int cols = colsF < 4.0f ? 4 : (int)colsF;
     // BUG 1: index g_colY/g_colSpd only when their size REALLY equals
     // cols. The old check (g_matrixCols != cols || empty) assumed the
     // vectors could never be shorter than cols while non-empty — true
@@ -489,9 +504,15 @@ void DrawMatrix(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
             const float y = head - (float)k * cell;
             if (y < min.y - cell || y > max.y + cell)
                 continue;
-            // Deterministic char per cell; only the head flickers with time.
-            uint32_t hash = (uint32_t)(c * 73856093) ^
-                            (uint32_t)((int)(y / cell) * 19349663) ^
+            // A1 (harness, fix round 2): hash MUST be computed in unsigned
+            // arithmetic — `c * 73856093` overflowed signed int on a normal
+            // 1080x2400 rect (c=30 already exceeds INT_MAX). Row index is
+            // clamped first so (int)(y/cell) cannot overflow on huge rects.
+            const float rowF = y / cell;
+            const float rowClamped =
+                !(rowF > -1.0e6f) ? -1.0e6f : (rowF > 1.0e6f ? 1.0e6f : rowF);
+            uint32_t hash = ((uint32_t)c * 73856093u) ^
+                            ((uint32_t)(int)rowClamped * 19349663u) ^
                             (uint32_t)(k == 0 ? (int)(time * 8.0f) : 0);
             const char ch = kChars[hash % (sizeof(kChars) - 1)];
             char buf[2] = {ch, '\0'};
@@ -605,8 +626,13 @@ Bolt MakeBolt(const ImVec2 &min, const ImVec2 &max)
     const float targetY = RandFloat() > 0.45f
                               ? min.y + (max.y - min.y) * (0.25f + RandFloat() * 0.4f)
                               : max.y + 50.0f;
-    while (curY < targetY)
+    // A4 (harness, fix round 2): cap the path length — on a 1e30 rect the
+    // loop below ran practically forever (stepY 10-35) and hung the UI
+    // thread while the vector grew without bound.
+    int guard = 0;
+    while (curY < targetY && guard < 512)
     {
+        guard++;
         const float stepY = 10.0f + RandFloat() * 25.0f;
         const float stepX = (RandFloat() - 0.5f) * 60.0f;
         const float nextX = curX + stepX, nextY = curY + stepY;
@@ -644,7 +670,7 @@ void DrawLightning(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
             maxAlpha = g_bolts[i].alpha;
     if (maxAlpha > 150.0f)
     {
-        const int flash = (int)((maxAlpha - 150.0f) / 3.0f * fade);
+        const int flash = (int)((maxAlpha - 150.0f) / 4.0f * fade); // §14: was /3.0f — fullscreen white flash peaked at ~35 alpha; now ~26
         draw->AddRectFilled(min, max, IM_COL32(255, 255, 255, flash));
     }
 
@@ -841,7 +867,7 @@ ImVec4 BorderColor(float time, const ImVec4 &accent, float alpha)
     case BorderStyle::RGB: {
         const float hue = std::fmod(time * 40.0f, 360.0f) / 360.0f;
         float r = 0.0f, g = 0.0f, b = 0.0f;
-        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.85f, 1.0f, r, g, b);
+        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.62f, 0.88f, r, g, b); // §14: was S=0.85, V=1.0 — the RGB border cycled full-neon (cyan flash in HP screenshot 2)
         out = ImVec4(r, g, b, alpha);
         break;
     }
@@ -860,7 +886,7 @@ ImVec4 BorderColor(float time, const ImVec4 &accent, float alpha)
         // Slow hue drift standing in for the rotating sweep gradient.
         const float hue = std::fmod(time * 15.0f, 360.0f) / 360.0f;
         float r = 0.0f, g = 0.0f, b = 0.0f;
-        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.85f, 1.0f, r, g, b);
+        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.62f, 0.88f, r, g, b); // §14: was S=0.85, V=1.0 (same reason as RGB)
         out = ImVec4(r, g, b, alpha);
         break;
     }

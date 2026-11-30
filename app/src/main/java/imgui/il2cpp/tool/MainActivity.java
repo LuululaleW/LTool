@@ -219,6 +219,56 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        super.onPause();
+        // J7 (SWEEP): hentikan render saat aplikasi di-background —
+        // GLSurfaceView wajib onPause/onResume (dokumen Android);
+        // SurfaceViewWrapper punya pauseRendering()/resumeRendering()
+        // yang selama ini tidak punya pemanggil sama sekali.
+        try {
+            View view = currentOverlayView;
+            if (view instanceof android.opengl.GLSurfaceView) {
+                ((android.opengl.GLSurfaceView) view).onPause();
+            } else if (view instanceof SurfaceViewWrapper) {
+                ((SurfaceViewWrapper) view).pauseRendering();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        try {
+            View view = currentOverlayView;
+            if (view instanceof android.opengl.GLSurfaceView) {
+                ((android.opengl.GLSurfaceView) view).onResume();
+            } else if (view instanceof SurfaceViewWrapper) {
+                ((SurfaceViewWrapper) view).resumeRendering();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        // J7: lepas overlay saat Activity dihancurkan — view statik tidak
+        // boleh menunjuk Activity lama setelah rotasi/recreate. Semua
+        // removeView dibungkus try/catch seperti restartOverlay (race
+        // dengan restartOverlay yang sudah ditelan catch di sana).
+        try {
+            if (currentOverlayView != null && currentOverlayWm != null) {
+                currentOverlayWm.removeView(currentOverlayView);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            currentOverlayView = null;
+            currentOverlayWm = null;
+        }
+        super.onDestroy();
+    }
+
+    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (AgentsMdPicker.onActivityResult(this, requestCode, resultCode, data)) return;
@@ -246,9 +296,16 @@ public class MainActivity extends Activity {
                                                 // dipertahankan.
                                                 WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
                                                 PixelFormat.TRANSPARENT);
-        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL;
+        // (SWEEP-J16): flag gravitasi bertentangan dihapus — CENTER_VERTICAL
+        // bertentangan dengan TOP (TOP menang); sisakan TOP + CENTER_HORIZONTAL.
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+        // J4 (SWEEP): ADJUST_NOTHING membuat keyboard menutupi kolom yang
+        // sedang diedit (editor Lua, Base URL/Model AI di bawah jendela).
+        // ADJUST_RESIZE dipilih (bukan ADJUST_PAN): jendela overlay
+        // di-resize supaya kolom tetap terlihat, tanpa menggeser seluruh
+        // menu ImGui seperti PAN — koordinat overlay tetap stabil.
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
 
         int renderMode = RENDER_MODE_GLSURFACEVIEW;
         try {
@@ -275,16 +332,27 @@ public class MainActivity extends Activity {
         int screenWidth = size.x;
         int screenHeight = size.y;
 
-
-        Rect rect = new Rect();
-        view.getWindowVisibleDisplayFrame(rect);
-        int statusBarHeight = rect.top;
-
         lp.width = screenWidth;
-        lp.height = screenHeight - statusBarHeight;
+        lp.height = screenHeight;
 
         wm.addView(view, lp);
         currentOverlayView = view;
         currentOverlayWm = wm;
+
+        // J13 (SWEEP): tinggi jendela dihitung SETELAH view ditambah ke
+        // WindowManager — getWindowVisibleDisplayFrame sebelum addView
+        // selalu mengembalikan rect.top = 0 (status bar tidak terkurangi)
+        // sehingga komputasi lama mati/menyesatkan. Bila status bar
+        // ternyata memakan ruang, perkecil tinggi lalu update layout.
+        try {
+            Rect rect = new Rect();
+            view.getWindowVisibleDisplayFrame(rect);
+            int statusBarHeight = rect.top;
+            if (statusBarHeight > 0 && statusBarHeight < screenHeight) {
+                lp.height = screenHeight - statusBarHeight;
+                wm.updateViewLayout(view, lp);
+            }
+        } catch (Exception ignored) {
+        }
     }
 }

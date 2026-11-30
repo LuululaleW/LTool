@@ -4,6 +4,8 @@
 #include "Includes/circular_buffer.h"
 #include "Tool/PopUpSelector.h"
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 struct ClassesTab
 {
     using Object = Il2CppObject *;
@@ -31,7 +33,11 @@ struct ClassesTab
 
     std::unordered_map<Object, DataPair> dataMap{};
 
-    bool caseSensitive = true;
+    // SWEEP fix round 2 (F1, T20): Case-Sensitive default OFF — perilaku
+    // tak lazim untuk kolom cari ("player" harus menemukan "Player").
+    // Nilai lama yang tersimpan di class_tabs.json tetap dihormati
+    // (from_json menimpa default ini); ini hanya default untuk tab baru.
+    bool caseSensitive = false;
     bool filterByClass = true;
     bool filterByMethod = false;
     bool filterByField = false;
@@ -94,6 +100,19 @@ struct ClassesTab
     void ClassViewer(Il2CppClass *klass);
 
     std::string filter = "";
+    // SWEEP fix round 2 (F1): persistent on-screen notes — a button that
+    // fails must say so on screen, not only in logcat (T6/T8/T28).
+    // UI state, NOT persisted to class_tabs.json.
+    std::string callNote;         // T8: why the last Call did not run
+    std::string patcherNote;      // T6: why a preset click did nothing
+    std::string objectDumpStatus; // T28: result of the last "Dump to file"
+    // T18: inline search column. Per-tab buffer (each tab has its own
+    // filter); re-synced from `filter` whenever the field is not active,
+    // so external filter changes (OpenNewTabFromClass) still show up.
+    char filterInputBuf[256]{};
+    // T22: favorites-first order shared by split AND no-split lists, so
+    // the same class sits at the same position in both modes.
+    std::vector<Class> OrderedFilteredClasses() const;
     int selectedImageIndex = -1;
     bool traceState = false;
 
@@ -109,6 +128,20 @@ struct ClassesTab
     std::set<std::string> favorites;
     bool splitLayout = true;
     void DrawSplitLayout();
+    // Split/no-split parity (WS8, 30 Nov): the open-method state and the
+    // active method sub-tab live HERE, not in ImGui's per-path storage.
+    // ImGui keys TreeNode/tab-bar state by the ID stack, and that stack
+    // differs between the two modes (child "Child" + CollapsingHeader
+    // vs child "ClassDetail" + PushID(klass)), so a method opened in
+    // one mode would close — and its sub-tab reset to Caller — on every
+    // toggle without this. MethodViewer drives the TreeNode from
+    // openMethods via SetNextItemOpen and re-applies methodActiveTab
+    // once after a toggle (restoreMethodTabs one-shot, set in Draw()).
+    std::unordered_set<MethodInfo *> openMethods;
+    std::unordered_map<MethodInfo *, int> methodActiveTab; // 0 Caller, 1 Patcher, 2 Tracer, 3 Opcode
+    bool prevSplitLayout = true;
+    bool splitJustEnabled = false; // one-shot: entering split selects the first visible class
+    bool restoreMethodTabs = false; // one-shot: re-apply methodActiveTab after a split toggle
     bool IsFavorite(Il2CppClass *klass) const;
     void ToggleFavorite(Il2CppClass *klass);
 

@@ -8,6 +8,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.annotation.Keep;
 
@@ -75,6 +76,13 @@ public class LuaScriptPicker {
         String realPath = importLuaScript(ctx, uri);
         if (realPath == null) {
             Log.e(TAG, "import Lua script failed for " + uri);
+            // J8 (SWEEP): gagal impor tidak boleh hanya masuk logcat —
+            // beri tahu user lewat toast (native tidak pernah tahu).
+            try {
+                Toast.makeText(ctx, "Gagal mengimpor script .lua — coba file lain atau periksa izin.",
+                        Toast.LENGTH_LONG).show();
+            } catch (Exception ignored) {
+            }
             return true;
         }
         setLuaScriptPath(realPath);

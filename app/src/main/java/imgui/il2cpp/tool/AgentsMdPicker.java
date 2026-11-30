@@ -8,6 +8,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.Log;
+import android.widget.Toast;
 
 import androidx.annotation.Keep;
 
@@ -85,6 +86,9 @@ public class AgentsMdPicker {
         String realPath = importAgentsMd(ctx, uri);
         if (realPath == null) {
             Log.e(TAG, "import AGENTS.md failed for " + uri);
+            // J8 (SWEEP): gagal impor tidak boleh hanya masuk logcat —
+            // beri tahu user lewat toast (native tidak pernah tahu).
+            showImportFailedToast(ctx);
             return true;
         }
         String displayPath = resolveDisplayPath(ctx, uri);
@@ -93,6 +97,15 @@ public class AgentsMdPicker {
         setAgentsMdPath(realPath, displayPath);
         Log.i(TAG, "AGENTS.md picked: " + displayPath + " -> " + realPath);
         return true;
+    }
+
+    /** Toast saat impor gagal (J8): user melihat alasannya, bukan diam. */
+    private static void showImportFailedToast(Context ctx) {
+        try {
+            Toast.makeText(ctx, "Gagal mengimpor AGENTS.md — coba file lain atau periksa izin.",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception ignored) {
+        }
     }
 
     /**

@@ -46,11 +46,16 @@ class Patcher
     // IsValid() is false when the Patcher was built from a null method /
     // null methodPointer or asmjit failed to initialise — patch() then
     // refuses to write and returns an empty vector instead of crashing.
+    // HARNESS (30 Nov, fix round 2): any asmjit error recorded while
+    // building the patch (see lastError) also refuses the patch —
+    // assemble() returns empty, so patch() writes nothing.
     bool IsValid() const { return valid; }
     void *Target() const { return target; }
+    asmjit::Error LastError() const { return lastError; }
 
   private:
     bool valid = false;
+    asmjit::Error lastError = asmjit::kErrorOk;
     asmjit::CodeHolder code;
 #ifdef __aarch64__
     asmjit::a64::Assembler assembler;

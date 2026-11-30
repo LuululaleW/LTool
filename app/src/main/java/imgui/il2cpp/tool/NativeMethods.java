@@ -45,4 +45,11 @@ public class NativeMethods {
     // so the system still handles it. Implemented in Main.cpp. Only
     // called in demo/Java mode.
     public static native boolean onKeyEvent(int keyCode, int action, int unicodeChar);
+
+    // J10 (SWEEP): dipanggil ImGuiInputConnection.closeConnection() saat
+    // IME ditutup (mis. tombol BACK). Memberi tahu native supaya
+    // SyncKeyboardWithImGui memanggil showSoftInput ulang bila InputText
+    // masih aktif — tanpa ini keyboard tidak muncul lagi sampai fokus
+    // pindah. Implemented in Main.cpp.
+    public static native void onKeyboardClosed();
 }

@@ -1,6 +1,8 @@
 #include "ClassesTab.h"
 #include "Il2cpp/Il2cpp.h"
+#include "Tool/AnalysisBridge.h"
 #include "Tool/Disassembler.h"
+#include "Tool/Pseudocode.h"
 #include "Tool/Keyboard.h"
 #include "Tool/ModMenuGenerator.h"
 #include "Tool/PatchPresets.h"
@@ -9,6 +11,7 @@
 #include "Tool/Util.h"
 #include "imgui/imgui.h"
 #include <algorithm>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
@@ -35,7 +38,7 @@ void hookerHandler(void *address, DobbyRegisterContext *ctx)
 
         auto name = hookerData.method->getName();
         char buffer[128]{0};
-        sprintf(buffer, "%p | %s", hookerData.method->getAbsAddress(), name);
+        std::snprintf(buffer, sizeof(buffer), "%p | %s", (void *)hookerData.method->getAbsAddress(), name ? name : "?");
         if (!HookerData::visited.empty())
         {
             // auto &back = HookerData::visited.back();
@@ -144,9 +147,16 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
             .detach();
     }
     ImGui::PopID();
-    ImGuiIO &io = ImGui::GetIO();
-    float width = io.DisplaySize.x;
-    float height = io.DisplaySize.y;
+    // T32: size these children from the PANE hosting this selector, not
+    // the screen — in the split detail pane (~371 px on a 720 px phone)
+    // DisplaySize/1.4 overflowed the pane. Fall back to the screen only
+    // when no content region is available yet (width/height <= 0).
+    float width = ImGui::GetContentRegionAvail().x;
+    float height = ImGui::GetContentRegionAvail().y;
+    if (width <= 0.0f)
+        width = ImGui::GetIO().DisplaySize.x;
+    if (height <= 0.0f)
+        height = ImGui::GetIO().DisplaySize.y;
     // FIXME: DRY!!
     {
         auto &objects = objectMap[klass];
@@ -184,7 +194,7 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
                 {
                     auto object = *it;
                     char buff[64];
-                    sprintf(buff, "%s [%p]", prefix, object);
+                    std::snprintf(buff, sizeof(buff), "%s [%p]", prefix ? prefix : "?", object);
                     auto size = ImGui::GetWindowSize();
                     if (ImGui::Button(buff, ImVec2(size.x / 1.5, 0)))
                     {
@@ -232,7 +242,7 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
 
     {
         char buffer[128];
-        sprintf(buffer, "Inherited from %s", klass->getName());
+        std::snprintf(buffer, sizeof(buffer), "Inherited from %s", klass && klass->getName() ? klass->getName() : "?");
         if (ImGui::CollapsingHeader(buffer))
         {
             ImGui::SetNextWindowSizeConstraints(ImVec2(-1, 0), ImVec2(-1, height / 3));
@@ -254,7 +264,7 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
                             empty = false;
                             auto object = *it;
                             char buff[64];
-                            sprintf(buff, "%s [%p]", setKlass->getName(), object);
+                            std::snprintf(buff, sizeof(buff), "%s [%p]", setKlass && setKlass->getName() ? setKlass->getName() : "?", object);
                             auto size = ImGui::GetWindowSize();
                             if (ImGui::Button(buff, ImVec2(size.x / 1.5, 0)))
                             {
@@ -330,7 +340,7 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
                     {
                         auto object = *it;
                         char buff[64];
-                        sprintf(buff, "%s [%p]", klass->getName(), object);
+                        std::snprintf(buff, sizeof(buff), "%s [%p]", klass && klass->getName() ? klass->getName() : "?", object);
                         auto size = ImGui::GetWindowSize();
                         if (ImGui::Button(buff, ImVec2(size.x / 1.5, 0)))
                         {
@@ -398,7 +408,7 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
                     {
                         auto object = *it;
                         char buff[64];
-                        sprintf(buff, "%s [%p]", klass->getName(), object);
+                        std::snprintf(buff, sizeof(buff), "%s [%p]", klass && klass->getName() ? klass->getName() : "?", object);
                         auto size = ImGui::GetWindowSize();
                         if (ImGui::Button(buff, ImVec2(size.x / 1.5, 0)))
                         {
@@ -473,7 +483,7 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
                     {
                         auto object = *it;
                         char buff[64];
-                        sprintf(buff, "%s [%p]", prefix, object);
+                        std::snprintf(buff, sizeof(buff), "%s [%p]", prefix ? prefix : "?", object);
                         auto size = ImGui::GetWindowSize();
                         if (ImGui::Button(buff, ImVec2(size.x / 1.5, 0)))
                         {
@@ -549,17 +559,19 @@ void ClassesTab::ImGuiObjectSelector(int id, Il2CppClass *klass, const char *pre
 void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const MethodParamList &paramsInfo,
                             Il2CppObject *thiz)
 {
-    static ImGuiIO &io = ImGui::GetIO();
     bool methodIsStatic = Il2cpp::GetIsMethodStatic(method);
     auto &params = paramMap[method];
     if (!methodIsStatic && !thiz)
     {
         auto &thisParam = params["this"];
         char thisLabel[128]{0};
-        sprintf(thisLabel, "%s this", Il2cpp::GetClassType(klass)->getName());
+        auto *thisClassType = klass ? Il2cpp::GetClassType(klass) : nullptr;
+        const char *thisClassName = thisClassType && thisClassType->getName() ? thisClassType->getName() : "?";
+        std::snprintf(thisLabel, sizeof(thisLabel), "%s this", thisClassName);
         if (!thisParam.value.empty())
         {
-            sprintf(thisLabel, "%s = %s", thisLabel, thisParam.value.c_str());
+            std::string thisLabelFull = std::string(thisLabel) + " = " + thisParam.value;
+            std::snprintf(thisLabel, sizeof(thisLabel), "%s", thisLabelFull.c_str());
         }
         if (ImGui::Button(thisLabel))
         {
@@ -571,8 +583,8 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
                 ImGui::GetID("ThisObjectSelector"), klass, "this",
                 [&thisParam](Il2CppObject *object)
                 {
-                    char objStr[16]{0};
-                    sprintf(objStr, "%p", object);
+                    char objStr[24]{0};
+                    std::snprintf(objStr, sizeof(objStr), "%p", object);
                     thisParam.value = objStr;
                     thisParam.object = object;
                     ImGui::CloseCurrentPopup();
@@ -586,22 +598,33 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
         auto &[name, type] = paramsInfo[k];
 
         char paramKey[64]{0};
-        sprintf(paramKey, "%p%s%d", method, name, k);
+        std::snprintf(paramKey, sizeof(paramKey), "%p%s%d", method, name ? name : "", k);
         auto &param = params[paramKey];
 
         char buttonLabel[128]{0};
-        sprintf(buttonLabel, "%s %s", type->getName(), name);
+        std::snprintf(buttonLabel, sizeof(buttonLabel), "%s %s", type && type->getName() ? type->getName() : "?", name ? name : "");
         if (!param.value.empty())
         {
-            sprintf(buttonLabel, "%s = %s", buttonLabel, param.value.c_str());
+            std::string buttonLabelFull = std::string(buttonLabel) + " = " + param.value;
+            std::snprintf(buttonLabel, sizeof(buttonLabel), "%s", buttonLabelFull.c_str());
         }
         ImGui::PushID(k);
         if (ImGui::Button(buttonLabel))
         {
-            bool isString = strcmp(type->getName(), "System.String") == 0;
-            if (type->isPrimitive() || isString)
+            // T9: `type` comes from getParamsInfo() (Il2cpp::GetMethodParam)
+            // with no null check upstream — an unresolvable param type
+            // used to crash here (strcmp on a null getName()). The label
+            // above is already guarded; the handler must be too.
+            const char *paramTypeName = type && type->getName() ? type->getName() : "";
+            if (!type)
             {
-                if (strcmp(type->getName(), "System.Boolean") == 0)
+                callNote = std::string("Tipe parameter '") + (name ? name : "?") +
+                           "' tidak diketahui (metadata tak ter-resolve) — tidak bisa diisi.";
+            }
+            else if (type->isPrimitive() || strcmp(paramTypeName, "System.String") == 0)
+            {
+                bool isString = strcmp(paramTypeName, "System.String") == 0;
+                if (strcmp(paramTypeName, "System.Boolean") == 0)
                 {
                     // ImGui::OpenPopup("BooleanSelector");
                     poper.Open("BooleanSelector", [&param](const std::string &result) { param.value = result; });
@@ -636,15 +659,25 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
         }
         if (ImGui::BeginPopup("ParamObjectSelector"))
         {
-            ImGuiObjectSelector(ImGui::GetID("ParamObjectSelector"), type->getClass(), name,
-                                [&param](Il2CppObject *object)
-                                {
-                                    char objStr[16]{0};
-                                    sprintf(objStr, "%p", object);
-                                    param.value = objStr;
-                                    param.object = object;
-                                    ImGui::CloseCurrentPopup();
-                                });
+            // T9: `type` may be null (see above); getClass() on a null
+            // type is UB, and the selector assumes a live class.
+            auto *paramClass = type ? type->getClass() : nullptr;
+            if (!paramClass)
+            {
+                ImGui::TextDisabled("Tipe parameter tidak diketahui — tidak bisa memilih object.");
+            }
+            else
+            {
+                ImGuiObjectSelector(ImGui::GetID("ParamObjectSelector"), paramClass, name,
+                                    [&param](Il2CppObject *object)
+                                    {
+                                        char objStr[24]{0};
+                                        std::snprintf(objStr, sizeof(objStr), "%p", object);
+                                        param.value = objStr;
+                                        param.object = object;
+                                        ImGui::CloseCurrentPopup();
+                                    });
+            }
             ImGui::EndPopup();
         }
         ImGui::PopID();
@@ -652,19 +685,25 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
     ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(30, 200, 25, 128));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(30, 200, 25, 255));
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(30, 200, 25, 255));
-    if (ImGui::Button("Call", ImVec2(io.DisplaySize.x / 2, 0)))
+    // T32: the Call button sized itself from the SCREEN (DisplaySize/2);
+    // in the split detail pane that overflowed the pane. Size from the
+    // pane's content region instead.
+    if (ImGui::Button("Call", ImVec2(ImGui::GetContentRegionAvail().x * 0.5f, 0)))
     {
+        callNote.clear(); // fresh attempt — a stale note must not linger
         auto paramsInfo = method->getParamsInfo();
         auto params = paramMap[method];
         auto arrayParams = (paramsInfo.size() > 0) ? new Il2CppObject *[paramsInfo.size()] : nullptr;
 
         bool hasParams = true;
+        std::string missingParam; // T8: first param that blocks the call
         Il2CppObject *thisParam = nullptr;
         if (!methodIsStatic && !thiz)
         {
             if (params["this"].value.empty())
             {
                 hasParams = false;
+                missingParam = "this";
             }
             else
             {
@@ -682,48 +721,67 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
             auto &[name, type] = paramsInfo[k];
 
             char paramKey[64]{0};
-            sprintf(paramKey, "%p%s%d", method, name, k);
+            std::snprintf(paramKey, sizeof(paramKey), "%p%s%d", method, name ? name : "", k);
             auto &param = params[paramKey];
-            LOGD("%s %s = %s", type->getName(), name, param.value.c_str());
+            // T9: `type`/`getName()` may be null here (getParamsInfo()
+            // returns GetMethodParam raw). One null-safe name for the
+            // whole chain below; a null type fails the call on screen
+            // instead of crashing the UI thread.
+            const char *argTypeName = type && type->getName() ? type->getName() : "";
+            LOGD("%s %s = %s", argTypeName, name ? name : "?", param.value.c_str());
             if (!param.value.empty())
             {
-                if (strcmp(type->getName(), "System.Int32") == 0)
+                if (!type)
+                {
+                    hasParams = false;
+                    if (missingParam.empty())
+                        missingParam = std::string(name ? name : "?") + " (tipe tak dikenal)";
+                }
+                else if ((type->isPrimitive() || type->isEnum()) && !type->getClass())
+                {
+                    // Primitive/enum conversion boxes via getClass() —
+                    // a null class would crash inside box().
+                    hasParams = false;
+                    if (missingParam.empty())
+                        missingParam = std::string(name ? name : "?") + " (class tipe tak ditemukan)";
+                }
+                else if (strcmp(argTypeName, "System.Int32") == 0)
                 {
                     ValueType<int> value{std::stoi(param.value)};
                     auto boxedValue = value.box(type->getClass());
                     arrayParams[k] = boxedValue;
                 }
-                else if (strcmp(type->getName(), "System.Int64") == 0)
+                else if (strcmp(argTypeName, "System.Int64") == 0)
                 {
                     ValueType<long> value{std::stol(param.value)};
                     auto boxedValue = value.box(type->getClass());
                     arrayParams[k] = boxedValue;
                 }
-                else if (strcmp(type->getName(), "System.UInt32") == 0)
+                else if (strcmp(argTypeName, "System.UInt32") == 0)
                 {
                     ValueType<unsigned int> value{static_cast<unsigned int>(std::stoul(param.value))};
                     auto boxedValue = value.box(type->getClass());
                     arrayParams[k] = boxedValue;
                 }
-                else if (strcmp(type->getName(), "System.UInt64") == 0)
+                else if (strcmp(argTypeName, "System.UInt64") == 0)
                 {
                     ValueType<unsigned long> value{std::stoul(param.value)};
                     auto boxedValue = value.box(type->getClass());
                     arrayParams[k] = boxedValue;
                 }
-                else if (strcmp(type->getName(), "System.Single") == 0)
+                else if (strcmp(argTypeName, "System.Single") == 0)
                 {
                     ValueType<float> value{std::stof(param.value)};
                     auto boxedValue = value.box(type->getClass());
                     arrayParams[k] = boxedValue;
                 }
-                else if (strcmp(type->getName(), "System.Double") == 0)
+                else if (strcmp(argTypeName, "System.Double") == 0)
                 {
                     ValueType<double> value{std::stod(param.value)};
                     auto boxedValue = value.box(type->getClass());
                     arrayParams[k] = boxedValue;
                 }
-                else if (strcmp(type->getName(), "System.Boolean") == 0)
+                else if (strcmp(argTypeName, "System.Boolean") == 0)
                 {
                     ValueType<int> value{param.value == "True" ? 1 : 0}; // using true/false sometimes causing
                                                                          // crash for me, don't know why
@@ -740,11 +798,14 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
                     {
                         LOGE("Enum field not found: %s", param.value.c_str());
                         hasParams = false;
+                        if (missingParam.empty())
+                            missingParam =
+                                std::string(name ? name : "?") + " (nilai enum tak dikenal)";
                         break;
                     }
                     arrayParams[k] = enumField->getStaticValue<ValueType<int>>().box(type->getClass());
                 }
-                else if (strcmp(type->getName(), "System.String") == 0)
+                else if (strcmp(argTypeName, "System.String") == 0)
                 {
                     arrayParams[k] = Il2cpp::NewString(param.value.c_str());
                 }
@@ -754,12 +815,14 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
                 }
                 else
                 {
-                    LOGD("Unhandled type: %s %s", type->getName(), name);
+                    LOGD("Unhandled type: %s %s", argTypeName, name ? name : "?");
                 }
             }
             else
             {
                 hasParams = false;
+                if (missingParam.empty())
+                    missingParam = name ? name : "?";
             }
         }
         if (hasParams)
@@ -831,8 +894,8 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
                     }
                     else
                     {
-                        char resultStr[16]{0};
-                        sprintf(resultStr, "%p", result);
+                        char resultStr[24]{0};
+                        std::snprintf(resultStr, sizeof(resultStr), "%p", result);
                         callResults.at(method).push_back({resultStr, result});
                     }
                 }
@@ -847,11 +910,22 @@ void ClassesTab::CallerView(Il2CppClass *klass, MethodInfo *method, const Method
         else
         {
             LOGE("Not all params are set!");
+            // T8: the old feedback was logcat-only — the button looked
+            // dead. Say on screen which parameter blocks the call.
+            callNote = "Parameter belum lengkap" +
+                       (missingParam.empty() ? std::string(": isi semua parameter dulu.")
+                                             : ": '" + missingParam + "' belum diisi.");
         }
         if (arrayParams)
             delete[] arrayParams;
     }
     ImGui::PopStyleColor(3);
+    // T8: persistent on-screen note (cleared at the top of the next
+    // Call attempt, set again only if that attempt fails).
+    if (!callNote.empty())
+    {
+        ImGui::TextWrapped("%s", callNote.c_str());
+    }
     if (!callResults.at(method).empty())
     {
         ImGui::Separator();
@@ -901,6 +975,20 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
 
     auto &o = oMap[method];
     auto type = method->getReturnType();
+    // T2: getReturnType() can be null (unresolved metadata, harness F17).
+    // The old code guarded ONLY the Auto-Detect block and dereferenced
+    // `type` in the manual gate, the Void check and the popup handler.
+    // Every use below goes through these null-safe locals instead.
+    const char *retName = type && type->getName() ? type->getName() : "";
+    const bool retIsEnum = type && type->isEnum();
+    const bool retBool = strcmp(retName, "System.Boolean") == 0;
+    const bool retInt = strcmp(retName, "System.Int16") == 0 || strcmp(retName, "System.Int32") == 0 ||
+                        strcmp(retName, "System.Int64") == 0 || strcmp(retName, "System.UInt16") == 0 ||
+                        strcmp(retName, "System.UInt32") == 0 || strcmp(retName, "System.UInt64") == 0;
+    const bool retIntOrEnum = retInt || retIsEnum;
+    const bool retFloat = strcmp(retName, "System.Single") == 0 || strcmp(retName, "System.Double") == 0;
+    const bool retString = strcmp(retName, "System.String") == 0;
+    const bool retVoid = strcmp(retName, "System.Void") == 0;
     // --- Auto-Detect (Agent B) ---
     // Preset hanya di-apply bila kind-nya cocok dengan keluarga return
     // type method ini (bool/int/float/string/void); preset yang tidak
@@ -909,15 +997,11 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
     // ReturnFloat pada method int (dan sebaliknya) — di sini diadaptasi
     // (int<->float dikonversi) dan Nop/RetOnly hanya untuk method void.
     {
-        const char *retName = type->getName();
-        bool retBool = strcmp(retName, "System.Boolean") == 0;
-        bool retInt = strcmp(retName, "System.Int16") == 0 || strcmp(retName, "System.Int32") == 0 ||
-                      strcmp(retName, "System.Int64") == 0 || strcmp(retName, "System.UInt16") == 0 ||
-                      strcmp(retName, "System.UInt32") == 0 || strcmp(retName, "System.UInt64") == 0 ||
-                      type->isEnum();
-        bool retFloat = strcmp(retName, "System.Single") == 0 || strcmp(retName, "System.Double") == 0;
-        bool retString = strcmp(retName, "System.String") == 0;
-        bool retVoid = strcmp(retName, "System.Void") == 0;
+        // HARNESS (30 Nov, fix round 2, F17): getReturnType() can return
+        // null (unresolved metadata) — the old code called type->getName()
+        // / type->isEnum() unconditionally. Unknown type reads as "" and
+        // no preset matches, instead of a null deref in the UI thread.
+        // (T2: the locals above are shared with the manual gate below.)
         auto matches = PatchPresets::Detect(method);
         if (!matches.empty())
         {
@@ -951,7 +1035,7 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                             }
                             break;
                         case PatchPresets::PatchKind::ReturnInt:
-                            if (retInt)
+                            if (retIntOrEnum)
                             {
                                 if (strcmp(retName, "System.Int64") == 0 ||
                                     strcmp(retName, "System.UInt64") == 0)
@@ -972,7 +1056,7 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                                 p.movFloat((float)m.preset->floatValue);
                                 applied = true;
                             }
-                            else if (retInt)
+                            else if (retIntOrEnum)
                             {
                                 p.movInt32((int32_t)m.preset->floatValue);
                                 applied = true;
@@ -996,24 +1080,53 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                             p.ret();
                             o.bytes = p.patch();
                             o.text = m.preset->title;
+                            patcherNote.clear();
                         }
+                        else
+                        {
+                            // T6: the old code silently did nothing when
+                            // the preset kind did not match the return
+                            // type — say why on screen instead.
+                            patcherNote = std::string("Preset '") + m.preset->title +
+                                          "' tidak cocok untuk return type " +
+                                          (retName[0] ? retName : "(tak diketahui)") + ".";
+                        }
+                    }
+                    else
+                    {
+                        // T6: already patched — another preset cannot
+                        // apply until Restore.
+                        patcherNote = "Method ini sudah ter-patch — Restore dulu sebelum memakai preset lain.";
                     }
                 }
                 ImGui::SameLine();
                 ImGui::TextDisabled("%s", m.reason.c_str());
                 ImGui::SameLine();
-                if (ImGui::Button("Add to Mod Menu"))
-                    ModMenuGenerator::AddFeature(method, m.preset->id, "");
+                // T30: same label as the analysis panel's button, but a
+                // different source (this preset, not the analysis).
+                // G11 (SWEEP, tindak lanjut F3): AddFeature kini mengembalikan
+                // bool + alasan — tampilkan hasilnya, jangan diam.
+                if (ImGui::Button("Add preset ke Mod Menu"))
+                {
+                    std::string addReason;
+                    if (ModMenuGenerator::AddFeature(method, m.preset->id, "", &addReason))
+                        patcherNote = "Ditambahkan ke Mod Menu: " + std::string(method->getName());
+                    else
+                        patcherNote = "Gagal tambah ke Mod Menu: " + addReason;
+                }
                 ImGui::PopID();
+            }
+            if (!patcherNote.empty())
+            {
+                ImGui::TextWrapped("%s", patcherNote.c_str());
             }
             ImGui::Separator();
         }
     }
-    if (strcmp(type->getName(), "System.Int16") == 0 || strcmp(type->getName(), "System.Int32") == 0 ||
-        strcmp(type->getName(), "System.Int64") == 0 || strcmp(type->getName(), "System.UInt16") == 0 ||
-        strcmp(type->getName(), "System.UInt32") == 0 || strcmp(type->getName(), "System.UInt64") == 0 ||
-        strcmp(type->getName(), "System.Single") == 0 || strcmp(type->getName(), "System.Boolean") == 0 ||
-        strcmp(type->getName(), "System.String") == 0 || type->isEnum())
+    // T2/T7: null-safe gate over the hoisted locals. System.Double joins
+    // the manual gate — it was Auto-Detect-only before, so a Double
+    // method fell through to "Not supported!".
+    if (retIntOrEnum || retFloat || retBool || retString)
     {
         if (ImGui::Button("Patch return value"))
         {
@@ -1025,7 +1138,7 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
             ImGui::Text("-> %s", o.text.c_str());
         }
     }
-    else if (strcmp(type->getName(), "System.Void") == 0)
+    else if (retVoid)
     {
         if (o.bytes.empty())
         {
@@ -1056,6 +1169,14 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
             }
         }
     }
+    else if (!type)
+    {
+        // T2: unknown return type — neither the manual gate nor Void
+        // matched, but that is not "unsupported", it is unknown.
+        ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 50, 50, 255));
+        ImGui::Text("Return type tidak diketahui — tidak bisa di-patch.");
+        ImGui::PopStyleColor();
+    }
     else
     {
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 50, 50, 255));
@@ -1065,15 +1186,21 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
     if (ImGui::BeginPopup("HookReturnValuePopup"))
     {
         ImGui::Text("Change return value");
+        // T7: a Double patch is built with movFloat (float precision) —
+        // there is no Patcher::movDouble. Say so before the user types.
+        if (strcmp(retName, "System.Double") == 0)
+        {
+            ImGui::TextDisabled("Double — nilai dibatasi presisi float.");
+        }
         ImGui::PushID(type);
         char label[64]{0};
         if (!o.bytes.empty())
         {
-            sprintf(label, "%s", "Restore");
+            std::snprintf(label, sizeof(label), "%s", "Restore");
         }
         else
         {
-            sprintf(label, "%s", type->getName());
+            std::snprintf(label, sizeof(label), "%s", type && type->getName() ? type->getName() : "?");
         }
         if (ImGui::Button(label))
         {
@@ -1094,13 +1221,12 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
             }
             else
             {
-                if (strcmp(type->getName(), "System.Int16") == 0 || strcmp(type->getName(), "System.Int32") == 0 ||
-                    strcmp(type->getName(), "System.Int64") == 0 || strcmp(type->getName(), "System.UInt16") == 0 ||
-                    strcmp(type->getName(), "System.UInt32") == 0 || strcmp(type->getName(), "System.UInt64") == 0 ||
-                    strcmp(type->getName(), "System.Single") == 0 || strcmp(type->getName(), "System.Boolean") == 0 ||
-                    strcmp(type->getName(), "System.String") == 0)
+                // T2: null-safe gate over the hoisted locals (the old code
+                // dereferenced type->getName() here). Enum has its own
+                // branch below, so it is excluded from this one.
+                if ((retInt && !retIsEnum) || retFloat || retBool || retString)
                 {
-                    if (strcmp(type->getName(), "System.Boolean") == 0)
+                    if (retBool)
                     {
                         poper.Open("BooleanSelector",
                                    [method](const std::string &b)
@@ -1129,6 +1255,13 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                         Keyboard::Open(
                             [typ, method = m](const std::string &text)
                             {
+                                // T2: typ is the captured return type — it
+                                // can only be null if the gate above let a
+                                // null type through (it cannot), but a
+                                // moved-from/empty capture must still not
+                                // crash the keyboard callback.
+                                if (!typ || !typ->getName())
+                                    return;
                                 auto isString = strcmp(typ->getName(), "System.String") == 0;
                                 if (text.empty())
                                     return;
@@ -1171,6 +1304,20 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                                     float value = std::stof(text);
                                     p.movFloat(value);
                                 }
+                                else if (strcmp(type->getName(), "System.Double") == 0)
+                                {
+                                    // T7: there is no Patcher::movDouble,
+                                    // so a Double patch is built with
+                                    // movFloat. On AArch64 a write to s0
+                                    // zero-extends d0, so the returned
+                                    // double is exactly (double)(float)value
+                                    // — a correct value at float precision
+                                    // (same as Auto-Detect ReturnFloat on a
+                                    // Double method). NOT verified on a
+                                    // real Double method yet — see report.
+                                    double value = std::stod(text);
+                                    p.movFloat((float)value);
+                                }
                                 else if (isString)
                                 {
                                     p.movPtr(Il2cpp::NewString(text.c_str()));
@@ -1190,7 +1337,7 @@ void ClassesTab::PatcherView(Il2CppClass *klass, MethodInfo *method, const Metho
                             });
                     }
                 }
-                else if (type->isEnum())
+                else if (retIsEnum)
                 {
                     poper.Open(
                         "EnumSelector",
@@ -1352,11 +1499,11 @@ void ClassesTab::HookerView(Il2CppClass *klass, MethodInfo *method, const Method
     char label[16];
     if (!hooked)
     {
-        sprintf(label, "Trace");
+        std::snprintf(label, sizeof(label), "Trace");
     }
     else
     {
-        sprintf(label, "Restore");
+        std::snprintf(label, sizeof(label), "Restore");
         auto value = it->second.hitCount;
         ImGui::Text("Hit Count %d", value);
         ImGui::Separator();
@@ -1418,13 +1565,16 @@ bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const Meth
     bool methodIsStatic = Il2cpp::GetIsMethodStatic(method);
 
     char treeLabel[512]{0};
-    sprintf(treeLabel, "%s %s(%zu)###", method->getReturnType()->getName(), method->getName(), paramsInfo.size());
+    auto *retType = method->getReturnType();
+    const char *retName = retType && retType->getName() ? retType->getName() : "?";
+    const char *methodName = method->getName() ? method->getName() : "?";
+    std::snprintf(treeLabel, sizeof(treeLabel), "%s %s(%zu)###", retName, methodName, paramsInfo.size());
     int pushedColor = 0;
     if (methodIsStatic)
     {
         ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(255, 200, 100, 255));
         pushedColor++;
-        Util::prependStringToBuffer(treeLabel, "static ");
+        Util::prependStringToBufferSized(treeLabel, sizeof(treeLabel), "static ");
     }
     bool patched = oMap[method].bytes.empty() == false;
     bool hooked = hookerMap.find(method->methodPointer) != hookerMap.end();
@@ -1442,8 +1592,8 @@ bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const Meth
         {
             int hitCount = hookerMap[method->methodPointer].hitCount;
             char hitLabel[64]{0};
-            sprintf(hitLabel, "Hit Count %d | ", hitCount);
-            Util::prependStringToBuffer(treeLabel, hitLabel);
+            std::snprintf(hitLabel, sizeof(hitLabel), "Hit Count %d | ", hitCount);
+            Util::prependStringToBufferSized(treeLabel, sizeof(treeLabel), hitLabel);
         }
         else if (patched)
         {
@@ -1451,12 +1601,25 @@ bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const Meth
             if (!text.empty())
             {
                 char buff[64]{0};
-                sprintf(buff, "Returns %s | ", text.c_str());
-                Util::prependStringToBuffer(treeLabel, buff);
+                std::snprintf(buff, sizeof(buff), "Returns %s | ", text.c_str());
+                Util::prependStringToBufferSized(treeLabel, sizeof(treeLabel), buff);
             }
         }
     }
+    // WS8: the open state is member state (openMethods), NOT ImGui's
+    // path-dependent TreeNode storage — the ID stack differs between
+    // split ("ClassDetail") and no-split ("Child" + CollapsingHeader),
+    // so without this a method opened in one mode closes on toggle.
+    const bool wantOpen = openMethods.count(method) != 0;
+    ImGui::SetNextItemOpen(wantOpen);
     bool state = ImGui::TreeNode(treeLabel);
+    if (state != wantOpen)
+    {
+        if (state)
+            openMethods.insert(method);
+        else
+            openMethods.erase(method);
+    }
     if (state)
     {
         if (pushedColor)
@@ -1467,34 +1630,126 @@ bool ClassesTab::MethodViewer(Il2CppClass *klass, MethodInfo *method, const Meth
 
         if (ImGui::BeginTabBar("##methoder"))
         {
-            if (ImGui::BeginTabItem("Caller"))
+            // WS8: re-apply the stored sub-tab once after a split
+            // toggle — ImGui's tab selection is keyed by the
+            // path-dependent tab-bar ID, so it resets to Caller on
+            // toggle without this. The flag is one-shot (cleared at
+            // the end of Draw()); a user click on another tab is
+            // recorded below and wins on later frames.
+            const int storedTab = methodActiveTab.count(method) ? methodActiveTab[method] : 0;
+            const ImGuiTabItemFlags sel0 =
+                (restoreMethodTabs && storedTab == 0) ? ImGuiTabItemFlags_SetSelected : 0;
+            const ImGuiTabItemFlags sel1 =
+                (restoreMethodTabs && storedTab == 1) ? ImGuiTabItemFlags_SetSelected : 0;
+            const ImGuiTabItemFlags sel2 =
+                (restoreMethodTabs && storedTab == 2) ? ImGuiTabItemFlags_SetSelected : 0;
+            const ImGuiTabItemFlags sel3 =
+                (restoreMethodTabs && storedTab == 3) ? ImGuiTabItemFlags_SetSelected : 0;
+            if (ImGui::BeginTabItem("Caller", nullptr, sel0))
             {
+                methodActiveTab[method] = 0;
                 CallerView(klass, method, paramsInfo, thiz);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Patcher"))
+            if (ImGui::BeginTabItem("Patcher", nullptr, sel1))
             {
+                methodActiveTab[method] = 1;
                 PatcherView(klass, method, paramsInfo, thiz);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Tracer"))
+            if (ImGui::BeginTabItem("Tracer", nullptr, sel2))
             {
+                methodActiveTab[method] = 2;
                 HookerView(klass, method, paramsInfo, thiz);
                 ImGui::EndTabItem();
             }
-            if (ImGui::BeginTabItem("Opcode"))
+            if (ImGui::BeginTabItem("Opcode", nullptr, sel3))
             {
+                methodActiveTab[method] = 3;
+                // Tab Opcode 4-pane ala IDA (Workstream 4, REDESIGN §14):
+                // Disassembly | Pseudocode | Hex View | Strings.
                 if (method->methodPointer)
                 {
                     auto insns = Disassembler::Disassemble(method->methodPointer);
-                    std::string text = Disassembler::Format(insns);
-                    ImGui::Text("Capstone: %s",
-                                Disassembler::Available()
-                                    ? "OK (via Frida)"
-                                    : "not available - hex dump only");
-                    ImGui::TextUnformatted(text.c_str());
-                    if (ImGui::Button("Copy"))
-                        ImGui::SetClipboardText(text.c_str());
+                    auto rawBytes = Disassembler::ReadBytes(method->methodPointer);
+                    if (ImGui::BeginTabBar("##opcodeViews"))
+                    {
+                        if (ImGui::BeginTabItem("Disassembly"))
+                        {
+                            std::string text = Disassembler::Format(insns);
+                            ImGui::Text("Capstone: %s",
+                                        Disassembler::Available()
+                                            ? "OK (via Frida)"
+                                            : "tidak tersedia — dekoder ARM64 minimal");
+                            ImGui::TextUnformatted(text.c_str());
+                            if (ImGui::Button("Copy"))
+                                ImGui::SetClipboardText(text.c_str());
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem("Pseudocode"))
+                        {
+                            // Nama fungsi/string HANYA yang diketahui:
+                            // nama method ini + nama parameter. Target BL
+                            // yang tidak dikenal jadi sub_XXXXXXX; string
+                            // yang dirujuk ADRP dari luar byte method
+                            // TIDAK ter-resolve (lihat REDESIGN §14).
+                            Pseudocode::Options popt;
+                            popt.funcName = method->getName() ? method->getName() : "";
+                            auto retType = method->getReturnType();
+                            popt.returnType = retType && retType->getName() ? retType->getName() : "";
+                            for (const auto &[pname, ptype] : paramsInfo)
+                                popt.paramNames.emplace_back(pname ? pname : "");
+                            auto lines = Pseudocode::Build(insns, popt);
+                            ImGui::TextDisabled("Pseudo-C perkiraan (lifter satu-pass) — "
+                                                "bukan decompiler IDA.");
+                            Pseudocode::Draw(lines);
+                            if (ImGui::Button("Copy"))
+                                ImGui::SetClipboardText(Pseudocode::ToPlainText(lines).c_str());
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem("Hex View"))
+                        {
+                            std::string hex = Disassembler::FormatHexView(rawBytes,
+                                                                          (uint64_t)method->methodPointer);
+                            ImGui::TextUnformatted(hex.c_str());
+                            if (ImGui::Button("Copy"))
+                                ImGui::SetClipboardText(hex.c_str());
+                            ImGui::EndTabItem();
+                        }
+                        if (ImGui::BeginTabItem("Strings"))
+                        {
+                            auto strings = Disassembler::FindStrings(rawBytes,
+                                                                     (uint64_t)method->methodPointer);
+                            if (strings.empty())
+                            {
+                                ImGui::TextDisabled("Tidak ada string ASCII (>= 4 karakter) "
+                                                    "di byte method ini.");
+                                ImGui::TextDisabled("String yang dirujuk ADRP dari luar "
+                                                    "method tidak tampil di sini.");
+                            }
+                            else
+                            {
+                                for (const auto &s : strings)
+                                    ImGui::Text("0x%012llX: \"%s\"",
+                                              (unsigned long long)s.address, s.text.c_str());
+                            }
+                            ImGui::EndTabItem();
+                        }
+                        ImGui::EndTabBar();
+                    }
+                    // Jembatan analisis -> generator (Workstream 5, REDESIGN §15.2):
+                    // method yang sedang dibuka -> saran patch -> Add to Mod Menu.
+                    {
+                        static AnalysisBridge::AnalyzedMethod analyzed;
+                        static MethodInfo *lastMethod = nullptr;
+                        if (lastMethod != method)
+                        {
+                            analyzed = AnalysisBridge::AnalyzeMethod(method);
+                            lastMethod = method;
+                        }
+                        ImGui::Separator();
+                        AnalysisBridge::DrawAnalysisPanel(analyzed);
+                    }
                 }
                 else
                 {
@@ -1524,6 +1779,21 @@ const ClassesTab::MethodParamList &ClassesTab::getCachedParams(MethodInfo *metho
 // static std::unordered_map<Il2CppClass *, bool> states;
 void ClassesTab::ClassViewer(Il2CppClass *klass)
 {
+    if (!klass)
+    {
+        ImGui::TextDisabled("Class tidak valid.");
+        return;
+    }
+    // WS8: ClassViewer owns its ID scope (PushID(klass) / PopID() here).
+    // It used to end with a bare PopID() that popped an ID pushed by
+    // the CALLER — the no-split caller pushed PushID(i) (balanced),
+    // but the split caller pushed PushID(selectedClass) AND popped
+    // again after the call, so every frame with a selected class the
+    // ID stack underflowed by one: the "ClassDetail" child ID was
+    // popped early and EndChild() then popped the parent ID, shifting
+    // every widget ID drawn after the Tools tab for the rest of the
+    // frame. Callers now just call ClassViewer(klass).
+    ImGui::PushID(klass);
     if (ImGui::Button("Inspect Objects"))
     {
         ImGui::OpenPopup("DumpPopup");
@@ -1531,11 +1801,11 @@ void ClassesTab::ClassViewer(Il2CppClass *klass)
     {
         ImGui::SameLine();
         bool &state = states[klass];
-        char label[12]{0};
+        char label[16]{0};
         if (!state)
-            sprintf(label, "Trace all");
+            std::snprintf(label, sizeof(label), "Trace class");
         else
-            sprintf(label, "Restore");
+            std::snprintf(label, sizeof(label), "Restore class");
         if (ImGui::Button(label))
         {
             if (!state)
@@ -1588,7 +1858,41 @@ void ClassesTab::ClassViewer(Il2CppClass *klass)
                             [this](Il2CppObject *object) { setJsonObject(object); });
         ImGui::EndPopup();
     }
-    ImGui::PopID();
+    // T5: the class detail used to show no Fields section and no counts —
+    // only methods. Field list comes from class metadata (cheap, per
+    // frame for the visible class only); the object count only exists
+    // after an "Inspect Objects" scan filled objectMap for this class.
+    {
+        auto mit = methodMap.find(klass);
+        const size_t methodCount = mit != methodMap.end() ? mit->second.size() : klass->getMethods().size();
+        const auto fields = klass->getFields();
+        auto oit = objectMap.find(klass);
+        if (oit != objectMap.end())
+        {
+            ImGui::Text("Methods: %zu | Fields: %zu | Objects: %zu (di-scan)", methodCount, fields.size(),
+                        oit->second.size());
+        }
+        else
+        {
+            ImGui::Text("Methods: %zu | Fields: %zu | Objects: belum di-scan (tekan Inspect Objects)",
+                        methodCount, fields.size());
+        }
+        if (ImGui::CollapsingHeader("Fields"))
+        {
+            if (fields.empty())
+            {
+                ImGui::TextDisabled("Tidak ada field.");
+            }
+            for (auto *field : fields)
+            {
+                if (!field)
+                    continue;
+                auto *fieldType = field->getType();
+                const char *fieldTypeName = fieldType && fieldType->getName() ? fieldType->getName() : "?";
+                ImGui::Text("%s : %s", field->getName() ? field->getName() : "?", fieldTypeName);
+            }
+        }
+    }
     ImGui::Separator();
 
     int j = 0;
@@ -1599,6 +1903,7 @@ void ClassesTab::ClassViewer(Il2CppClass *klass)
         ImGui::Separator();
         ImGui::PopID();
     }
+    ImGui::PopID(); // matches PushID(klass) at the top of ClassViewer (WS8)
 }
 
 bool ClassesTab::IsFavorite(Il2CppClass *klass) const
@@ -1618,6 +1923,26 @@ void ClassesTab::ToggleFavorite(Il2CppClass *klass)
     else
         favorites.insert(name);
     Tool::ConfigSave();
+}
+
+// T22: split pinned favorites on top while no-split kept filter order,
+// so the same class sat at different positions per mode. Both modes now
+// share this order (favorites first, filter/A-Z order inside each group).
+std::vector<ClassesTab::Class> ClassesTab::OrderedFilteredClasses() const
+{
+    std::vector<Class> ordered;
+    ordered.reserve(filteredClasses.size());
+    for (auto klass : filteredClasses)
+    {
+        if (IsFavorite(klass))
+            ordered.push_back(klass);
+    }
+    for (auto klass : filteredClasses)
+    {
+        if (!IsFavorite(klass))
+            ordered.push_back(klass);
+    }
+    return ordered;
 }
 
 // "System" classes for the Options panel (§9.7): framework classes
@@ -1670,19 +1995,21 @@ void ClassesTab::DrawSplitLayout()
         selectedClass = nullptr;
     }
 
-    // Favourites pinned on top, the rest in filter order.
-    std::vector<Class> ordered;
-    ordered.reserve(filteredClasses.size());
-    for (auto klass : filteredClasses)
-    {
-        if (IsFavorite(klass))
-            ordered.push_back(klass);
-    }
-    for (auto klass : filteredClasses)
-    {
-        if (!IsFavorite(klass))
-            ordered.push_back(klass);
-    }
+    // Favourites pinned on top, the rest in filter order (T22: shared
+    // with the no-split list via OrderedFilteredClasses()).
+    std::vector<Class> ordered = OrderedFilteredClasses();
+
+    // WS8: entering split with no class selected auto-selects the
+    // first visible class, so the detail pane shows the same content
+    // no-split shows immediately instead of an empty pane (this is
+    // what the user screenshotted: split opened on "Select a class
+    // on the left"). One-shot via splitJustEnabled (set in Draw() on
+    // the false -> true transition): "Close detail" stays closed
+    // until the user picks another class or re-enters split, and a
+    // selection made earlier is never overridden.
+    if (splitJustEnabled && !selectedClass && !ordered.empty())
+        selectedClass = ordered.front();
+    splitJustEnabled = false;
 
     // Split ratio by width (BUG 5, 30 Nov): portrait content ~640 px gets
     // 42/58 (list ~269 px, detail ~371 px — both still readable); wide /
@@ -1741,9 +2068,10 @@ void ClassesTab::DrawSplitLayout()
         ImGui::SameLine();
         ImGui::Text("%s", selectedClass->getFullName().c_str());
         ImGui::Separator();
-        ImGui::PushID(selectedClass);
+        // WS8: no PushID/PopID here — ClassViewer owns its ID scope
+        // (it used to pop the caller's ID AND this site popped again:
+        // one extra PopID per frame, corrupting the ID stack).
         ClassViewer(selectedClass);
-        ImGui::PopID();
     }
     ImGui::EndChild();
 }
@@ -1754,13 +2082,13 @@ void ClassesTab::Draw(int index, bool closeable)
     char tabLabel[256];
     if (filter.empty())
     {
-        sprintf(tabLabel, "Classes");
+        std::snprintf(tabLabel, sizeof(tabLabel), "Classes");
         if (index >= 0)
-            sprintf(tabLabel, "Classes [%d]", index + 1);
+            std::snprintf(tabLabel, sizeof(tabLabel), "Classes [%d]", index + 1);
     }
     else
     {
-        sprintf(tabLabel, "%s", filter.c_str());
+        std::snprintf(tabLabel, sizeof(tabLabel), "%s", filter.c_str());
     }
 
     if ((currentlyOpened = ImGui::BeginTabItem(tabLabel, closeable ? &opened : nullptr,
@@ -1796,8 +2124,8 @@ void ClassesTab::Draw(int index, bool closeable)
         }
 
         char filterBuffer[256];
-        sprintf(filterBuffer, "Filter : %s | %zu of %zu", filter.empty() ? "(none)" : filter.c_str(),
-                filteredClasses.size(), classes.size());
+        std::snprintf(filterBuffer, sizeof(filterBuffer), "Filter : %s | %zu of %zu",
+                filter.empty() ? "(none)" : filter.c_str(), filteredClasses.size(), classes.size());
         if (ImGui::Button(filterBuffer, ImVec2(ImGui::GetContentRegionAvail().x, 0.0f)) && !Keyboard::IsOpen())
         {
             Keyboard::Open(
@@ -1815,6 +2143,40 @@ void ClassesTab::Draw(int index, bool closeable)
                                filter = text;
                                FilterClasses(filter);
                            });
+        }
+        // T18: inline search column (REDESIGN §3) — type + Enter to
+        // apply. The Filter button above stays as the proven
+        // TouchScreenKeyboard path; both write the same `filter`.
+        {
+            bool applyFilter = false;
+            if (ImGui::InputTextWithHint("##FilterInline", "Cari class / method / field...",
+                                         filterInputBuf, sizeof(filterInputBuf),
+                                         ImGuiInputTextFlags_EnterReturnsTrue))
+            {
+                applyFilter = true;
+            }
+            if (ImGui::IsItemDeactivatedAfterEdit())
+            {
+                applyFilter = true;
+            }
+            if (applyFilter)
+            {
+                filter = filterInputBuf;
+                FilterClasses(filter);
+            }
+            else if (!ImGui::IsItemActive() && filter != filterInputBuf)
+            {
+                // External filter change (e.g. OpenNewTabFromClass) —
+                // resync the field so it never shows a stale filter.
+                std::snprintf(filterInputBuf, sizeof(filterInputBuf), "%s", filter.c_str());
+            }
+        }
+        // T21: the 500-class cap used to be visible only as "500 of N"
+        // in the filter label. Say it plainly when the cap bites.
+        if (!showAllClasses && filteredClasses.size() >= (size_t)MAX_CLASSES &&
+            classes.size() > (size_t)MAX_CLASSES)
+        {
+            ImGui::TextDisabled("Menampilkan 500 pertama — persempit filter atau aktifkan Show All Classes.");
         }
         if (ImGui::Button("Filter Options"))
         {
@@ -1842,11 +2204,13 @@ void ClassesTab::Draw(int index, bool closeable)
         {
             static bool processing = false;
             ImGui::SameLine();
-            char label[12]{0};
+            // T29: same label as the per-class button, different scope —
+            // this one traces every FILTERED class, that one one class.
+            char label[32]{0};
             if (!traceState)
-                sprintf(label, "Trace all");
+                std::snprintf(label, sizeof(label), "Trace all (filter)");
             else
-                sprintf(label, "Restore");
+                std::snprintf(label, sizeof(label), "Restore all (filter)");
 
             bool disabled = false;
             if (processing)
@@ -1873,7 +2237,13 @@ void ClassesTab::Draw(int index, bool closeable)
                                 maxProgress = tracedMethods.size();
                                 for (auto method : tracedMethods)
                                 {
-                                    Tool::ToggleHooker(method);
+                                    // T10: explicit 0 (restore), not
+                                    // toggle — a method unhooked by hand
+                                    // would otherwise be RE-hooked here.
+                                    // T17: advance progress like the Trace
+                                    // thread, or the UI sticks at "0 of N".
+                                    Tool::ToggleHooker(method, 0);
+                                    progress++;
                                 }
                                 LOGD("Restored %zu methods", tracedMethods.size());
                                 tracedMethods.clear();
@@ -1950,6 +2320,10 @@ void ClassesTab::Draw(int index, bool closeable)
             {
                 FilterClasses(filter);
             }
+            // T20: the default used to be ON with no explanation, so
+            // "player" silently missed "Player". Default is now OFF
+            // (ClassesTab.h); the hint stays for users who turn it on.
+            ImGui::TextDisabled("Mati = \"player\" menemukan \"Player\".");
             ImGui::Text("Filter by ");
             ImGui::SameLine();
             if (ImGui::RadioButton("Class", filterByClass == true))
@@ -1982,6 +2356,20 @@ void ClassesTab::Draw(int index, bool closeable)
             ImGui::EndPopup();
         }
         ImGui::Separator();
+        // WS8: detect a split-layout toggle (either direction) so the
+        // method open state + active sub-tab survive it: MethodViewer
+        // reads openMethods/methodActiveTab (member state, shared by
+        // both modes) and restoreMethodTabs re-applies the stored
+        // sub-tab once. Entering split with no selection also
+        // auto-selects the first visible class (splitJustEnabled,
+        // consumed in DrawSplitLayout()).
+        if (splitLayout != prevSplitLayout)
+        {
+            if (splitLayout)
+                splitJustEnabled = true;
+            restoreMethodTabs = true;
+            prevSplitLayout = splitLayout;
+        }
         // Wide window + split layout on: class list | class detail.
         // Narrow / portrait windows keep the classic single-column list.
         // BUG 5 (30 Nov): the old threshold was 700 px, but a portrait
@@ -1996,9 +2384,20 @@ void ClassesTab::Draw(int index, bool closeable)
         else if (!filteredClasses.empty())
         {
             ImGui::BeginChild("Child", ImVec2(0, 0), false, ImGuiWindowFlags_HorizontalScrollbar);
-            for (int i = 0; i < filteredClasses.size(); i++)
+            // T22: same favorites-first order as the split list.
+            for (auto klass : OrderedFilteredClasses())
             {
-                auto klass = filteredClasses[i];
+                // T11: favorites could only be set in split mode — the
+                // star button was missing here, so "Favorites only" in
+                // no-split could never be filled without switching modes.
+                ImGui::PushID(klass);
+                bool fav = IsFavorite(klass);
+                if (ImGui::SmallButton(fav ? "★" : "☆"))
+                {
+                    ToggleFavorite(klass);
+                }
+                ImGui::PopID();
+                ImGui::SameLine();
 
                 bool isValueType = Il2cpp::GetClassType(klass)->isValueType();
                 int pushedColor = 0;
@@ -2023,7 +2422,10 @@ void ClassesTab::Draw(int index, bool closeable)
                         ImGui::PopStyleColor(pushedColor);
                         pushedColor = 0;
                     }
-                    ImGui::PushID(i);
+                    // WS8: no PushID(i) here — ClassViewer owns its ID
+                    // scope (PushID(klass)). Index-based scoping also
+                    // lost the method open state whenever the filter
+                    // or sort moved the class to another index.
                     // TODO: Rename Dump (DumpPopup and other related functions used) to Inspect
                     ClassViewer(klass);
                 }
@@ -2036,6 +2438,19 @@ void ClassesTab::Draw(int index, bool closeable)
             ImGui::ScrollWhenDraggingOnVoid();
             ImGui::EndChild();
         }
+        else
+        {
+            // T12: no-split + empty filter used to render a blank area
+            // with no explanation (split shows "No classes match...").
+            ImGui::TextDisabled("No classes match the filter");
+        }
+        // WS8: the one-shot sub-tab restore was consumed by MethodViewer
+        // above (if any method was open); clear it so a later user click
+        // on another sub-tab is never overridden. splitJustEnabled is
+        // NOT cleared here — DrawSplitLayout() consumes it, and on a
+        // narrow window (< 480 px) split never renders, so the pending
+        // auto-select must survive until the window is wide enough.
+        restoreMethodTabs = false;
         ImGui::EndTabItem();
     }
 }
@@ -2045,7 +2460,7 @@ void ClassesTab::DrawTabMap()
     {
         auto &[object, visible] = *it;
         char buff[32]{0};
-        sprintf(buff, "[%p]", object);
+        std::snprintf(buff, sizeof(buff), "[%p]", object);
 
         if (!visible)
         {
@@ -2146,7 +2561,7 @@ void ClassesTab::ImGuiJson(Il2CppObject *rootObj)
             }
             ImGui::SameLine();
             char buttonLabel[32]{0};
-            sprintf(buttonLabel, "Save");
+            std::snprintf(buttonLabel, sizeof(buttonLabel), "Save");
             if (ImGui::Button(buttonLabel,
                               ImVec2(ImGui::GetContentRegionAvail().x - ImGui::GetStyle().FramePadding.x, 0)))
             {
@@ -2463,21 +2878,50 @@ void ClassesTab::ImGuiJson(Il2CppObject *rootObj)
             ImGui::PopStyleColor();
             if (ImGui::Button("Proceed", ImVec2(ImGui::GetContentRegionAvail().x, 0)))
             {
+                // T28: the old code only LOGD("Done save") and closed the
+                // popup — the user never learned the path, size, or even
+                // whether the write worked (FileWriter reports no error).
+                // Verify on disk AFTER the FileWriter is destroyed
+                // (flush happens on close), and keep the result on screen.
+                const std::string savedName(fileName);
+                size_t jsonBytes = 0;
                 ChangeMaxListArraySize(9999,
-                                       [&object = currentObj]()
+                                       [&object = currentObj, &jsonBytes, &savedName]()
                                        {
-                                           char fileName[256]{0};
-                                           snprintf(fileName, sizeof(fileName), "dump_%s (%p).json",
-                                                    object->klass->getName(), object);
-                                           Util::FileWriter file(fileName);
+                                           Util::FileWriter file(savedName);
                                            std::vector<uintptr_t> visited{};
                                            nlohmann::ordered_json j = object->dump(visited, 9999);
-                                           file.write(j.dump(2, ' ').c_str());
+                                           const std::string text = j.dump(2, ' ');
+                                           file.write(text.c_str());
+                                           jsonBytes = text.size();
                                            LOGD("Done save");
                                            ImGui::CloseCurrentPopup();
                                        });
+                const std::string fullPath = Il2cpp::getDataPath() + "/" + savedName;
+                std::error_code ec;
+                const auto diskSize = std::filesystem::file_size(fullPath, ec);
+                if (!ec && diskSize > 0)
+                {
+                    char statusBuf[640]{0};
+                    std::snprintf(statusBuf, sizeof(statusBuf),
+                                  "Disimpan: %s (%zu byte di disk, %zu byte JSON) — %s",
+                                  savedName.c_str(), (size_t)diskSize, jsonBytes, fullPath.c_str());
+                    objectDumpStatus = statusBuf;
+                }
+                else
+                {
+                    objectDumpStatus = "GAGAL menyimpan " + savedName +
+                                       " — file tidak tertulis (periksa ruang penyimpanan / izin). Lokasi: " +
+                                       fullPath;
+                    LOGE("Dump to file failed: %s", fullPath.c_str());
+                }
             }
             ImGui::EndPopup();
+        }
+        // T28: result of the last "Dump to file" stays visible here.
+        if (!objectDumpStatus.empty())
+        {
+            ImGui::TextWrapped("%s", objectDumpStatus.c_str());
         }
         poper.Update();
         ImGui::EndChild();

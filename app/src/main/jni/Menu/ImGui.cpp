@@ -2,6 +2,7 @@
 #include "ImGui.h"
 #include "Menu/Theme.h"
 #include "Menu/AnimatedBg.h"
+#include "Tool/DemoMode.h" // WS7: IsDemoMode() — gate full-screen bg (inject vs demo)
 #include "KittyMemory/KittyMemory.h"
 #include "dobby.h"
 #include "Includes/Utils.h"
@@ -163,13 +164,40 @@ void internalDrawMenu(int width, int height)
     // otherwise particles just drift.
     // The window border colour is updated per frame here because ImGui
     // has no animated border slot (RGB / Pulse / Comet / Gradient styles).
+    //
+    // BUG P0 (WS7, uji inject game nyata 30 Nov 2026 16:30 WIB):
+    // AnimatedBg::Draw() mengisi SELURUH layar dengan gradien opaque
+    // (AnimatedBg.cpp: Draw() -> AddRectFilledMultiColor, alpha =
+    // bgAlpha default 100 -> 255, opaque) + aurora/plexus — tanpa
+    // pandang mode. Di mode inject (EGL hook ke game) frame game ada
+    // DI BAWAH (needClear == false, glClear dilewat), tapi rect opaque
+    // ini menutupinya seluruhnya: game TIDAK KELIHATAN sama sekali,
+    // hanya Plexus ungu + jendela menu kecil di bawah layar (screenshot
+    // 1000785075_2_52qc.jpg). Perbaikan: gambar background full-screen
+    // HANYA bila (a) Demo::IsDemoMode() — APK standalone tanpa game —
+    // DAN (b) needClear — menu jalan di surface sendiri (overlay
+    // GLSurfaceView / SurfaceView), bukan hook EGL ke game. Konjungsi
+    // (b) menutup celah fallback demo DI DALAM game: on_init() masuk
+    // demo bila libil2cpp.so tidak ketemu / Il2cpp::Init() gagal
+    // (Main.cpp on_init) — di proses game non-IL2CPP (mis. Mono) itu
+    // tetap game nyata yang harus terlihat. Di mode inject (keduanya
+    // false) TIDAK ADA draw full-screen: luar jendela transparan,
+    // game terlihat; jendela menu tetap punya WindowBg tema sendiri.
+    // Animasi background DI DALAM jendela menu belum dimungkinkan dari
+    // sini (rect jendela baru diketahui setelah menuAddress() jalan —
+    // follow-up: Main.cpp draw_thread bisa menggambar AnimatedBg ke
+    // draw list jendela setelah Begin). Border animasi di bawah tetap
+    // jalan di kedua mode (bukan background).
     {
         ImGuiIO &io = ImGui::GetIO();
         const ImVec4 accent = ImGui::GetStyle().Colors[ImGuiCol_PlotLines];
         const ImVec2 pointer =
             io.MouseDown[0] ? io.MousePos : ImVec2(-1.0f, -1.0f);
-        AnimatedBg::Draw(ImGui::GetBackgroundDrawList(), ImVec2(0.0f, 0.0f),
-                         io.DisplaySize, accent, io.DeltaTime, pointer);
+        if (Demo::IsDemoMode() && needClear)
+        {
+            AnimatedBg::Draw(ImGui::GetBackgroundDrawList(), ImVec2(0.0f, 0.0f),
+                             io.DisplaySize, accent, io.DeltaTime, pointer);
+        }
         ImGui::GetStyle().Colors[ImGuiCol_Border] = AnimatedBg::BorderColor(
             (float)ImGui::GetTime(), accent,
             Theme::BorderAlphaFor(Theme::CurrentPreset()));

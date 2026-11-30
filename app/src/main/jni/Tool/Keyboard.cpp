@@ -97,10 +97,29 @@ namespace Keyboard
                     text = get_text(get_textMethod->methodPointer, get_textMethod, openedKeyboard, nullptr);
                 }
 
-                auto result = text->to_string();
+                auto result = text ? text->to_string() : std::string();
                 if (lastCallback)
                 {
-                    lastCallback(result);
+                    // HARNESS (30 Nov, fix round 2): callbacks here run
+                    // user-typed text through std::stoi/stol/stof/... (see
+                    // ClassesTab method-param invoke, PatcherView, field
+                    // editor). Non-numeric or overflowing input throws
+                    // std::invalid_argument / std::out_of_range; an
+                    // uncaught throw out of the draw thread terminates
+                    // the whole app (proven by tests-host/test_keyboard).
+                    // Contain it here — the callback is best-effort UI.
+                    try
+                    {
+                        lastCallback(result);
+                    }
+                    catch (const std::exception &e)
+                    {
+                        LOGE("Keyboard callback failed (%s), ignoring input", e.what());
+                    }
+                    catch (...)
+                    {
+                        LOGE("Keyboard callback failed (unknown exception), ignoring input");
+                    }
                 }
 
                 Reset();

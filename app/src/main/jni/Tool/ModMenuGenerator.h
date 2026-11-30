@@ -15,11 +15,12 @@
 // dipakai LANGSUNG oleh generator main.cpp DAN generator script Lua
 // (LuaRunner::GenerateScriptFromPatches) — tanpa input ulang.
 //
-// File hasil ditulis ke getDataPath() oleh SaveGenerated():
-//   ModMenu_<project>_main.cpp  dan  ModMenu_<project>_patches.json
 // ExportGenerated()/ExportText() menulis ke getExternalFilesDir()
 // aplikasi (folder yang bisa dijangkau user) bila Java bridge
 // tersedia, kalau tidak jatuh kembali ke getDataPath().
+// (SWEEP-G26, 30 Nov 16:49 WIB): SaveGenerated() DIHAPUS — tidak ada
+// pemanggil di seluruh tree (grep 30 Nov 2026); jalur tulis yang
+// dipakai UI adalah ExportGenerated()/ExportText() di bawah.
 
 #include "Il2cpp/il2cpp-class.h"
 #include <cstdint>
@@ -71,11 +72,31 @@ struct CollectedFeature : Feature
 // "return_float", "return_string_empty", "nop", "ret_only".
 // patchValue: angka untuk return_int/return_float (kosong = nilai
 // default preset). Tidak mengubah game yang sedang jalan.
-void AddFeature(MethodInfo *method, const char *patchKind, const char *patchValue = "");
+// (SWEEP-G11, 30 Nov 16:49 WIB): mengembalikan true bila fitur masuk
+// (baru / diganti), false bila ditolak — alasan penolakan diisi ke
+// `reason` bila tidak null, supaya pemanggil (tab Tools / Analisis)
+// bisa menampilkan umpan balik, bukan diam. Pemanggil lama yang
+// mengabaikan nilai kembali tetap kompilasi (bool yang diabaikan).
+bool AddFeature(MethodInfo *method, const char *patchKind, const char *patchValue = "",
+                std::string *reason = nullptr);
 
 void RemoveFeature(MethodInfo *method);
 void Clear();
 const std::vector<CollectedFeature> &Features();
+
+// ---- Jembatan analisis -> generator (Workstream 5, fix round 2) ----
+// True bila method ini sudah ada di daftar fitur.
+bool HasFeature(MethodInfo *method);
+
+// Terima satu fitur DARI hasil analisis (AnalysisBridge): validasi
+// method + preset, panggil AddFeature(), lalu laporkan hasilnya ke
+// `status` (bahasa Indonesia). status membedakan "Ditambahkan" vs
+// "Diperbarui" (method sudah ada = diganti, sesuai perilaku AddFeature).
+// False bila method null / patchKind kosong / AddFeature menolak
+// (mis. method tanpa methodPointer). TIDAK mengubah logika generate
+// yang sudah ada — hanya pembungkus di atas AddFeature().
+bool AddFeatureFromAnalysis(MethodInfo *method, const char *patchKind, const char *patchValue,
+                            std::string &status);
 
 // main.cpp standalone bergaya template LGLTeam Android-Mod-Menu
 // (GPL-3.0): floating menu overlay Java + JNI, KittyMemory + Dobby,
@@ -114,12 +135,9 @@ std::string GenerateMainCpp(const std::string &projectName);
 // ditulis di header script hasil generate. "" bila tidak ada fitur.
 std::string GenerateLuaScript(const std::string &projectName, LuaTarget target = LuaTarget::Tool);
 
-// patches.json: daftar fitur + offset + patch/original bytes (hex).
-std::string GeneratePatchJson();
-
-// Tulis main.cpp + patches.json ke getDataPath(). outPath diisi path
-// lengkap file main.cpp. False bila tidak ada fitur / tulis gagal.
-bool SaveGenerated(const std::string &projectName, std::string &outPath);
+// (SWEEP-G26: GeneratePatchJson() + SaveGenerated() dihapus —
+// satu-satunya pemakai patches.json adalah SaveGenerated();
+// grep 30 Nov 2026: 0 pemanggil tersisa di seluruh tree.)
 
 // ---- Copy / Export (UI: preview code + tombol Copy dan Export,
 // TANPA checkbox pilih fitur — REDESIGN.md §9.4) ----
@@ -144,9 +162,12 @@ bool ExportText(const std::string &fileName, const std::string &content, std::st
 
 // Export main.cpp + script .lua (keduanya dari Features()) ke
 // folder external files. outCppPath/outLuaPath diisi path lengkap.
-// False bila tidak ada fitur / tulis gagal. Script .lua di sini
-// target Tool; untuk target Game Guardian pakai ExportLuaScript().
-bool ExportGenerated(const std::string &projectName, std::string &outCppPath, std::string &outLuaPath);
+// False bila tidak ada fitur / tulis gagal.
+// (SWEEP-G3, 30 Nov 16:49 WIB): `luaTarget` diteruskan ke
+// GenerateLuaScript — sebelumnya ExportGenerated selalu memakai
+// target Tool, jadi combo "Game Guardian" diabaikan saat "Export semua".
+bool ExportGenerated(const std::string &projectName, std::string &outCppPath, std::string &outLuaPath,
+                     LuaTarget luaTarget = LuaTarget::Tool);
 
 // Export hanya script .lua hasil GenerateLuaScript().
 // Nama file: ModMenu_<proj>.lua (Tool) atau ModMenu_<proj>_gg.lua

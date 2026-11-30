@@ -33,6 +33,10 @@ namespace Tool
     void Hooker();
     void GameObjects();
     void Dumper();
+    // SWEEP fix round 2 (F1, T1): "Active Patches" panel — the live
+    // patch list (ClassesTab::oMap) with Restore/Copy/Clear. Rendered
+    // at the top of the Tools tab by Draw().
+    void DrawActivePatchesPanel();
     bool ToggleHooker(MethodInfo *method, int state = -1);
     void CalculateSomething();
     ClassesTab &GetFirstTab(); // TODO: maybe just return classesTabs

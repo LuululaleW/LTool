@@ -51,7 +51,11 @@ public class SurfaceViewWrapper extends SurfaceView implements SurfaceHolder.Cal
     }
 
     // REDESIGN §1 Lapisan B: jembatan sentuh Java -> native (ImGui).
-    // Meneruskan pointer PERTAMA saja (getX(0)/getY(0)); multi-touch
+    // Melacak SATU pointer aktif (activePointerId): jari pertama yang
+    // menyentuh; bila jari aktif diangkat sementara jari lain masih
+    // menempel (ACTION_POINTER_UP), pindah ke jari yang tersisa supaya
+    // koordinat tidak meloncat (J15 — dulu getX(0)/getY(0) mentah: setelah
+    // jari pertama diangkat, indeks 0 jadi jari kedua). Multi-touch
     // (pinch / drag dua jari) belum diteruskan di v2 — ImGui menu ini
     // hanya butuh tap/drag satu jari, jadi batasan ini diterima.
     // ACTION_DOWN=0, ACTION_UP=1, ACTION_MOVE=2, ACTION_CANCEL=3
@@ -60,12 +64,31 @@ public class SurfaceViewWrapper extends SurfaceView implements SurfaceHolder.Cal
     // super.onTouchEvent, jadi logika fokus-saat-sentuh bawaan View tidak
     // pernah jalan — view tidak pernah fokus dan IME tidak pernah dibuka.
     // Karena itu ACTION_DOWN meminta fokus secara eksplisit di sini.
+    private int activePointerId = -1;
+
     @Override
     public boolean onTouchEvent(MotionEvent event) {
-        if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+        int action = event.getActionMasked();
+        int actionIndex = event.getActionIndex();
+        if (action == MotionEvent.ACTION_DOWN) {
             requestFocusFromTouch();
+            activePointerId = event.getPointerId(0);
+        } else if (action == MotionEvent.ACTION_POINTER_UP
+                && event.getPointerId(actionIndex) == activePointerId) {
+            activePointerId = -1;
+            for (int i = 0; i < event.getPointerCount(); i++) {
+                if (i != actionIndex) {
+                    activePointerId = event.getPointerId(i);
+                    break;
+                }
+            }
         }
-        NativeMethods.onTouchEvent(event.getActionMasked(), event.getX(0), event.getY(0));
+        int idx = activePointerId >= 0 ? event.findPointerIndex(activePointerId) : 0;
+        if (idx < 0) idx = 0;
+        NativeMethods.onTouchEvent(action, event.getX(idx), event.getY(idx));
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            activePointerId = -1;
+        }
         return true;
     }
 

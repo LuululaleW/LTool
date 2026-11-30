@@ -2,10 +2,12 @@
 #include "imgui/imgui.h"
 #include <string>
 #include <fstream>
+#include <vector>
 
 namespace Util
 {
     void prependStringToBuffer(char *buffer, const char *string);
+    void prependStringToBufferSized(char *buffer, size_t bufferSize, const char *string);
     std::string extractClassNameFromTypename(const char *typeName);
 
     class FileWriter

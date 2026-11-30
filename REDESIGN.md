@@ -120,7 +120,7 @@ tab bisa diklik, class bisa dipilih).
 | Baris tab patch: `[+] [PlayerAim…] [AutoAimAs…]` | Baris tab method yang sedang dibuka: `[+] [Demo.StoreManager] [PurchaseById…]` |
 | Selector assembly: dropdown `Assembly-CSharp.dll` + `Image` + checkbox `All` | Sama persis (data dari `Il2cpp::GetImages()`; di demo: `Assembly-CSharp.dll`) |
 | Baris search: kolom cari + `Filter` + `Options` | Sama; placeholder "Cari class atau method…" |
-| Checkbox `Split Layout` + `Translate` + dropdown bahasa | `Split Layout` dipertahankan (fitur sudah ada di Tools); `Translate` + dropdown bahasa ikut — berguna untuk pengguna |
+| Checkbox `Split Layout` + `Translate` + dropdown bahasa | `Split Layout` dipertahankan (fitur sudah ada di Tools); `Translate` + dropdown bahasa **DIHAPUS** (keputusan 30 Nov 17:10 WIB — tidak ada infrastruktur i18n; semua string UI hardcode campuran Inggris/Indonesia) |
 | Split Tools: kiri daftar class (nama panjang penuh, baris terpilih ungu), kanan detail (header nama class ungu, `Object: 30`, seksi Fields, daftar method + signature, method penting highlight kuning) | Sama, rasio 38/62 (landscape) dan 42/58 (portrait). Detail: header nama class, info Object/Method count, seksi Fields & Methods, tombol `Call / Patch / Opcode` per method |
 | Tema gelap + ungu, teks putih/abu, highlight kuning | Palet **Royal Violet** (baru, lihat §4) |
 | Link Telegram kecil di tengah bawah | DIHAPUS — tidak ada link Telegram di menu (user 11:36 WIB) |
@@ -872,21 +872,25 @@ rujukan; MEMORY.md sudah diperbarui ke keputusan 12:02 WIB.
 
 Konfigurasi provider ditulis ke `opencode.json` supaya opencode
 bisa memakainya; `WriteOpencodeJson` HARUS dipanggil dari
-`SaveConfig` (perbaikan B3). Pemetaan per tipe (verifikasi web
-30 Nov 2026 — sumber: ccsub.net + docs.asksage.ai; bentuk
-`providers` jamak = opencode 2.x):
+`SaveConfig` (perbaikan B3). Pemetaan per tipe — BENTUK NATIF 2.x
+(koreksi AUDIT-OPENCODE P0-3, 30 Nov 16:40 WIB; diverifikasi dari
+dok resmi dev.opencode.ai/docs/providers + skema
+opencode.ai/config.json — Config.ProviderEncoded hanya mengenal
+canonical/name/env/package/compatibility/settings/headers/body/
+models; bentuk `npm`/`options` di bawah adalah bentuk 1.x dan
+SUDAH TIDAK dipakai lagi):
 
-- Tipe **Anthropic**: `"npm": "@ai-sdk/anthropic"`.
-- Tipe **OpenAI-compatible**: `"npm": "@ai-sdk/openai-compatible"`.
-- Tiap provider: `"name": "<nama>"`, `"options": { "baseURL":
-  "<baseUrl>/v1", "apiKey": "{env:LIBTOOL_AI_API_KEY}" }`,
-  `"models": { "<id>": {} }`.
-- `baseURL` HARUS menyertakan `/v1` (kecuali host resmi
-  `api.anthropic.com`); JANGAN tambahkan `/chat/completions` ke
-  baseURL.
+- Tipe **Anthropic**: `"package": "@opencode/ai/providers/anthropic"`.
+- Tipe **OpenAI-compatible**: `"package": "@opencode/ai/providers/openai-compatible"`.
+- Tiap provider: `"name": "<nama>"`, `"env": ["LIBTOOL_AI_API_KEY"]`,
+  `"settings": { "baseURL": "<baseUrl>" }`, `"models": { "<id>": {} }`.
+- `baseURL` di `settings`: untuk OpenAI-compatible HARUS berakhir
+  `/v1` (contoh dok resmi: `https://llm.acme.example/v1`); untuk
+  Anthropic TANPA `/v1` (package menambahkan `/v1/messages`
+  sendiri). JANGAN tambahkan `/chat/completions` ke baseURL.
 - Top-level `"model": "<provider>/<model>"` untuk model terpilih.
-- **API key TIDAK ditulis ke opencode.json** — hanya placeholder
-  `{env:LIBTOOL_AI_API_KEY}`. Key asli disimpan di SharedPreferences
+- **API key TIDAK ditulis ke opencode.json** — hanya deklarasi
+  `"env": ["LIBTOOL_AI_API_KEY"]`. Key asli disimpan di SharedPreferences
   Java per-provider dan diteruskan ke `opencode run` sebagai env
   `LIBTOOL_AI_API_KEY` (prefix pada pemanggilan, jangan tulis ke
   file/log). Keterbatasan jujur: key sempat terlihat di process
@@ -912,17 +916,18 @@ File yang diubah (5):
   disimpan di `ai_agent.json`; field legacy `kind` (termasuk 2 =
   LocalServer), top-level `baseUrl`/`localBinaryPath` diabaikan saat
   load. `SaveConfig` memanggil `WriteOpencodeJson` (B3 dipulihkan).
-  `WriteOpencodeJson`: bentuk `providers` jamak, `npm`
-  `@ai-sdk/anthropic` / `@ai-sdk/openai-compatible`,
-  `options.baseURL` = baseUrl + `/v1` (kecuali host
-  `api.anthropic.com`), tanpa `/chat/completions`, `apiKey` =
-  `{env:LIBTOOL_AI_API_KEY}`, `models: {id:{}}`; tanpa provider →
-  opencode.json minimal yang valid; gagal buka file → return false,
-  file lama dibiarkan. `DiscoverModels(cfg)`: `opencode models` +
-  `opencode.json` + tiap `cfg.providers` (GET `{baseUrl}/models`,
-  key dibaca in-memory per provider), model tampil sebagai
-  `<provider>/<model>`. `FetchModelsFromEndpoint`: `HttpGet` via
-  bridge dulu, fallback curl via popen + `ParseOpenAiModelsJson`;
+  `WriteOpencodeJson`: bentuk `providers` jamak NATIF 2.x, `package`
+  `@opencode/ai/providers/anthropic` /
+  `@opencode/ai/providers/openai-compatible`,
+  `env: ["LIBTOOL_AI_API_KEY"]`, `settings.baseURL` = ProviderBaseUrl(p)
+  (/v1 hanya untuk OpenAI-compatible), tanpa `/chat/completions`,
+  `models: {id:{}}`; tanpa provider → opencode.json minimal yang valid;
+  gagal buka file → return false, file lama dibiarkan.
+  `DiscoverModels(cfg)`: `opencode models` + `opencode.json` + tiap
+  `cfg.providers` (GET `{baseUrl}/v1/models`, key dibaca in-memory per
+  provider), model tampil sebagai `<provider>/<model>`.
+  `FetchModelsFromEndpoint`: `HttpGet` via bridge dulu, fallback curl
+  via popen + `ParseOpenAiModelsJson`;
   error lewat `LastDiscoverError()`. `RunHeadless` opencode-only:
   bila model = `<provider>/<model>`, key provider itu dibaca
   in-memory dan diteruskan sebagai `LIBTOOL_AI_API_KEY='<key>'`
@@ -989,14 +994,72 @@ build TIDAK bisa di VM (tanpa NDK) — CI GitHub Actions yang
 membuktikan.
 
 Belum terverifikasi (jujur): `--dir`/`--variant` vs biner opencode
-2.4.2 di HP; Fetch models tipe Anthropic memakai `{baseUrl}/models`
-juga, tapi API models Anthropic asli memakai header `x-api-key`
-bukan Bearer — fetch bisa gagal terhadap `api.anthropic.com`
-(ketik id manual selalu bisa; opencode sendiri bicara ke Anthropic
-secara native); key provider sempat terlihat di process list
-selama `opencode run` jalan (keterbatasan `{env:...}` yang
-diketahui — key tidak pernah ditulis ke file/log); perilaku runtime
-dialog (popup, fetch, delete) belum diuji di HP.
+2.4.2 di HP; fetch model + Run provider custom terhadap endpoint
+live (OpenAI-compatible maupun api.anthropic.com) belum diuji —
+header Anthropic + normalisasi /v1 sudah diperbaiki di kode
+(lihat §12.5), tapi bukti ujung-ke-ujung tetap butuh HP; key
+provider sempat terlihat di process list selama `opencode run`
+jalan (keterbatasan array `env` natif 2.x yang diketahui — key
+tidak pernah ditulis ke file/log); perilaku runtime dialog (popup,
+fetch, delete) belum diuji di HP.
+
+### 12.5 Koreksi audit opencode (AUDIT-OPENCODE, 30 Nov 16:34 WIB)
+
+- **P0-2 — "Fetch from endpoint" tidak menambah /v1: DIPERBAIKI.**
+  `FetchModelsFromEndpoint()` kini memakai `NormalizeModelsBaseUrl()`
+  (tambah `/v1` bila belum ada, untuk SEMUA host) sebelum GET
+  `/models` — di jalur bridge Java maupun fallback curl. KOREKSI
+  30 Nov 16:40 WIB terhadap saran awal audit ("pakai ProviderBaseUrl,
+  kecuali api.anthropic.com"): ProviderBaseUrl mengembalikan
+  api.anthropic.com TANPA /v1 karena SDK Anthropic menambahkan
+  /v1/messages sendiri — tapi URL FETCH harus lengkap
+  (`api.anthropic.com/v1/models` adalah endpoint asli Anthropic);
+  tanpa /v1 fetch Anthropic tetap 404. `ProviderBaseUrl()` sendiri
+  kini sadar tipe: /v1 hanya untuk OpenAI-compatible, tidak untuk
+  Anthropic (host custom Anthropic sebelumnya salah dapat /v1).
+- **P1-4 — Fetch Anthropic pakai header salah: DIPERBAIKI.**
+  `FetchModelsFromEndpoint(baseUrl, key, anthropic)` →
+  `HttpGet(url, key, anthropic)` → `AiAgentConfig.httpGetFromNative(ctx,
+  url, key, anthropic)`: bila `anthropic=true`, Java mengirim
+  `x-api-key` + `anthropic-version: 2023-06-01`, bukan Bearer; fallback
+  curl juga memakai header yang sama. Dialog "Add a custom provider"
+  meneruskan `dlgType == 1`; `DiscoverModels` meneruskan
+  `p.type == ProviderType::Anthropic`. Catatan di atas soal "fetch bisa
+  gagal" sudah tidak berlaku untuk headernya — yang tersisa: belum
+  terverifikasi terhadap endpoint Anthropic live.
+- **P0-3 — Verifikasi `{env:LIBTOOL_AI_API_KEY}` vs 2.4.2: DIVERIFIKASI
+  DARI DOKUMEN RESMI, LALU BENTUKNYA DIRANCANG ULANG.**
+  (a) Mekanisme `{env:...}` sendiri DIDUKUNG opencode (dok resmi +
+  banyak integrasi independen: Browserless, AskSage, Krallo) — tapi
+  itu bukan pertanyaan yang tepat. (b) Temuan yang lebih besar:
+  `WriteOpencodeJson` lama menulis HIBRIDA — kunci jamak 2.x
+  `providers` + field 1.x (`npm`, `options.apiKey: "{env:...}"`).
+  Skema resmi opencode.ai/config.json (`Config.ProviderEncoded`,
+  `additionalProperties: false`) HANYA mengenal
+  canonical/name/env/package/compatibility/settings/headers/body/
+  models — `npm`/`options` TIDAK ADA di skema 2.x, dan compat layer
+  V2 hanya menjamin bentuk 1.x UTUH (kunci tunggal `provider`),
+  bukan hibrida. Provider custom berisiko DIABAIKAN DIAM-DIAM oleh
+  2.4.2 (inilah "risiko terbesar" yang dimaksud audit).
+  (c) RANCANG ULANG (30 Nov 16:40 WIB): `WriteOpencodeJson` kini
+  menulis bentuk NATIF 2.x — `env: ["LIBTOOL_AI_API_KEY"]`,
+  `package: "@opencode/ai/providers/openai-compatible"` /
+  `"@opencode/ai/providers/anthropic"`,
+  `settings.baseURL: ProviderBaseUrl(p)` — tanpa `npm`/`options`/
+  `apiKey` sama sekali. `RunHeadless` tidak berubah (sudah memasang
+  `LIBTOOL_AI_API_KEY` di environment saat run — persis yang
+  dibutuhkan array `env`). Sisa yang belum terverifikasi: Run +
+  `opencode models` terhadap binary 2.4.2 live di HP (provider harus
+  muncul di daftar model).
+- **P1-7 — KEPUTUSAN inject mode: SALIN MANUAL TETAP (opsi a).**
+  Tanpa salin manual, Run agent di game tidak menemukan binary — dan
+  itu DIBIARKAN begitu, sudah didokumentasikan di UI. Alasan: proses
+  game tidak punya Activity (tidak ada Java bridge) dan tidak bisa
+  melihat folder aplikasi APK (UID berbeda, tanpa root); otomatisasi
+  lintas proses hanya mungkin dengan (i) membundel opencode ±270 MB ke
+  APK (APK membengkak, unduhan user membengkak) atau (ii) root/adb
+  (di luar jangkauan alat ini). Teks "salin manual" di UI BENAR dan
+  tetap diperlukan — bukan bug yang tertinggal.
 
 ## §13 — Ronde perbaikan uji HP pertama (30 Nov 14:09–14:28 WIB, 5 screenshot)
 
@@ -1113,3 +1176,863 @@ deprecation pre-existing). Belum terverifikasi tanpa HP: crash tema di
 HP, perubahan warna live di HP, border di HP, installer opencode di HP,
 split portrait di HP, keyboard muncul + ketikan masuk di semua tab HP,
 Chams rainbow di game, stabilitas Unity di game sungguhan.
+
+## §14 — AUDIT & PERBAIKAN PALET WARNA (fix round 2, 30 Nov 15:04–15:30 WIB)
+
+Pemicu: user 30 Nov 15:02 WIB — "warna tema banyak yang nabrak, bikin sakit
+mata" (uji HP pertama, 5 screenshot 14:09–14:21 WIB). Workstream 2 dari fix
+round 2. Hanya nilai warna yang diubah (tidak ada logika); `Main.cpp` tidak
+disentuh — usulan untuk `Main.cpp` ada di §14.7, untuk `Esp.h` di §14.8.
+
+### 14.1 Yang terlihat di 5 screenshot HP (nilai piksel terukur, bukan tebakan)
+
+Warna flat diukur sebagai modus piksel (warna paling sering muncul) per area,
+bukan rata-rata — JPEG + teks tidak menggeser angka ini lebih dari ±2:
+
+- Bubble mode Rainbow (screenshot 14:09 WIB): hijau murni ~(32,192,32),
+  magenta/ungu murni ~(160,16,192), cyan — spektrum penuh S≈100% V≈100%
+  secara bersamaan di atas background gelap. Inilah "nabrak" yang paling
+  menusuk mata: tiga hue jenuh penuh dalam satu layar.
+- Aurora glow (screenshot 14:09 WIB, bawah layar): cakram halo magenta
+  raksasa — `DrawAurora` warna Rainbow di pusat layar, alpha 25 × GlowMul.
+- Border RGB (screenshot 14:16 WIB): tepi kanan jendela berkedip cyan
+  terang; garis plexus kuning-zaitun di bawah jendela.
+- Banner DEMO MODE: teks emas di atas pita cokelat-zaitun — terbaca, tapi
+  pita memakai hue cokelat yang tidak ada di keluarga tema manapun.
+- Window body terukur `#22262F` (34,38,47), title bar / collapsing header /
+  tab aktif terukur `#803E4A` (128,62,74) — dusty rose / mauve-merah.
+  Keduanya TIDAK cocok dengan nilai manapun di `Theme.cpp` head `a0e987d7`
+  (Royal Violet: windowBg `#1D1629`, header `#2A2050`). Pencarian
+  brute-force atas semua kombinasi (warna aksen × permukaan × alpha, dan
+  `Mix(bg, accent, t)` untuk semua preset) tidak menemukan asal `#803E4A`
+  — kombinasi terdekat adalah merah danger `#FF5C5C` pada alpha ~0,43 di
+  atas panel (selisih 9). WindowBg `#22262F` sendiri persis sama dengan
+  `Lighten(#0A0F18, 0.10)` = windowBg turunan preset berbasis Midnight Blue
+  (Cyber Plexus / Neon Bubbles / Zeus Lightning), bukan Royal Violet.
+  Kemungkinan: APK di HP adalah build round 1 (`3fecaf70`) yang
+  `Theme.cpp`-nya tidak tersimpan di repo (tidak ada git) — nilainya tidak
+  bisa dipulihkan dari VM. WindowBg `#22262F` sendiri nyaris persis
+  `Lighten(#0A0F18, 0.10)` = `#22272F` (selisih 1 di kanal hijau, dalam
+  noise JPEG) — yaitu windowBg turunan preset berbasis Midnight Blue
+  (Cyber Plexus / Neon Bubbles / Zeus Lightning), bukan Royal Violet.
+
+### 14.2 Aturan palet (berlaku untuk semua preset & style sejak ronde ini)
+
+1. **Satu keluarga hue per preset.** Aksen, background animasi, dan border
+   memakai SATU hue (atau analog dekat) — spektrum penuh hanya boleh
+   muncul dalam versi yang dijinakkan (§14.5). Dua hue jenuh yang
+   bertabrakan (mis. pink panas + hijau neon) tidak boleh tampil bersamaan.
+2. **Kontras teks terukur, bukan kira-kira.** Dihitung programatik (WCAG:
+   luminansi relatif, rasio `(L1+0.05)/(L2+0.05)`) untuk tiap preset,
+   sebelum dan sesudah — tabel di §14.3. Target: teks isi ≥ 4,5:1, teks
+   sekunder/redup ≥ 4,5:1, teks samar (hint/disabled) ≥ 3,0:1, aksen/emas/
+   danger sebagai warna teks ≥ 3,0:1, teks di atas tombol/header
+   hover/active ≥ 3,0:1. Border (komponen UI, 3px) ≥ 3,0:1 vs permukaan
+   sebelahnya — kecuali dua pengecualian yang didokumentasikan di §14.3.
+3. **Hierarki teks 4 tingkat harus tetap terbaca sebagai urutan.**
+   `luminansi(faint) < luminansi(dim) < luminansi(secondary) < luminansi(text)`
+   — menaikkan faint tidak boleh menyamai dim; tiap tingkat tetap
+   terbedakan mata.
+4. **Elevasi permukaan harus terbedakan.** `bg < windowBg < panel < raised`,
+   dan `frame` (input) PALING GELAP (recessed), bukan sama dengan `raised`.
+   Preset yang tadinya `windowBg == bg` dan `frame == raised` diperbaiki
+   (§14.4) — jendela dan field input harus bisa dibedakan tanpa garis.
+5. **Border harus kelihatan, bukan sekadar ada.** Border 3px + alpha saja
+   tidak cukup kalau warna bordernya sendiri nyaris sama dengan background
+   (tiga preset lama: 1,48–1,52:1 — praktis tak terlihat). Warna border
+   dipilih supaya rasionya ≥ 3,0:1.
+6. **Partikel & glow adalah latar, bukan bintang.** Saturasi spektrum
+   dijinakkan (S 0,85→0,62, V 1,0→0,88), alpha isi bubble/garis/aurora
+   diturunkan — animasi harus terasa di belakang menu, bukan berteriak
+   di depan mata. Flash putih fullscreen dijinakkan.
+7. **Warna fungsional tidak boleh hilang.** Merah = danger / behind-wall,
+   hijau = visible / OK — hue-nya dipertahankan, hanya saturasinya
+   dilembutkan. Aksen hitam (#000000) DILARANG sebagai pilihan aksen:
+   aksen yang tak terlihat = tema tanpa aksen (diganti Slate, §14.6).
+8. **Emas hemat.** `#FFD479` hanya highlight kecil (teks, ikon, banner
+   DEMO) — tidak pernah fill tombol / permukaan besar. Emas + aksen lain
+   yang sama-sama terang (mis. kuning `#FFEA00` di Hexagon) diterima hanya
+   karena keduanya satu keluarga hue (kuning-emas).
+
+### 14.3 Tabel kontras WCAG (teks/permukaan) — sebelum → sesudah
+
+Dihitung dari nilai RGB persis di `Theme.cpp` (termasuk derivasi
+`Lighten`/`Mix` yang sama seperti kode; warna border = komposit
+`accent @ borderAlpha` di atas `windowBg`; teks-di-tombol = komposit wash
+di atas `raised`). Target: isi ≥ 4,5:1, samar/UI ≥ 3,0:1, border ≥ 3,0:1.
+
+| Preset | teks/win | sek/win | redup/win | samar/win | teks/panel | teks/header | aksen/win | border/win | teks/tombol-hover | teks/tombol-aktif |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Royal Violet | 15,34 → 15,34 | 8,27 → 8,27 | 4,69 → 4,69 | **2,47 → 3,96** | 14,50 | 12,95 | 5,58 | 2,84 → **3,10** | 7,78 → 8,51 | 6,81 → 7,69 |
+| Graphite Gold | 16,02 → 15,37 | 6,15 → 5,90 | 4,16 → **4,79** | **2,28 → 3,84** | 14,64 | 13,10 | 11,72 → 11,24 | **1,48 → 3,33** | 5,40 → 6,17 | 4,00 → 4,84 |
+| Midnight Emerald | 16,48 → 15,91 | 6,15 → 5,93 | 3,93 → **4,74** | **2,28 → 4,02** | 14,88 | 13,51 | 12,06 → 11,64 | **1,52 → 3,41** | 5,41 → 6,10 | 3,95 → 4,78 |
+| Ember Slate | 16,05 → 15,34 | 5,90 → 5,64 | 3,52 → **5,02** | **2,14 → 3,51** | 14,73 | 13,53 | 13,30 → 12,72 | **1,49 → 3,43** | 4,99 → 5,72 | 3,60 → 4,40 |
+| Cyber Plexus | 15,01 | 8,85 | 4,74 | **2,34 → 3,95** | 12,32 | 11,69 | 9,76 | 2,41 → **3,95** | 4,45 → 4,86 | 4,38 → 4,96 |
+| Hacker Matrix | 10,53 | 6,44 | 3,23 → **5,05** | **1,75 → 3,24** | 8,83 | 8,56 | 10,53 | 1,00 * | 3,10 → 3,41 | 3,00 → 3,39 |
+| Neon Bubbles | 15,01 | 8,34 | 4,10 → **4,92** | **1,86 → 3,29** | 12,32 | 16,50 | 3,59 | **1,32 → 2,42** † | 8,12 → 8,30 | 8,93 → 9,28 |
+| Clean Minimalist | 17,58 | 10,62 | 5,09 | **2,36 → 4,10** | 14,74 | 11,73 | 17,58 | 3,25 → **6,09** | 3,74 → 4,23 | 3,07 → 3,64 |
+| Hexagon Sci-Fi | 17,58 | 11,47 | 5,60 | **2,53 → 4,18** | 14,74 | 12,79 | 14,25 | 2,82 → **5,10** | 4,24 → 4,79 | 4,05 → 4,68 |
+| Retro Synthwave | 15,47 | 8,66 | 4,11 → **4,92** | **1,84 → 3,33** | 12,61 | 15,93 | 3,83 | **1,76 → 2,63** † | 7,87 → 8,11 | 8,57 → 8,87 |
+| Zeus Lightning | 15,01 | 8,85 | 4,74 | **2,34 → 3,95** | 12,32 | 11,69 | 9,76 | 3,49 → **4,90** | 4,45 → 4,86 | 4,38 → 4,96 |
+| Custom (Cyan + Midnight Blue) | 13,15 | 7,08 | 4,02 → **4,95** | **2,12 → 3,39** | 10,79 | 10,24 | 9,76 | 2,41 → **3,95** | 3,90 → 4,26 | 3,81 → 4,25 |
+
+\* Hacker Matrix: border 1,00:1 disengaja — `BORDER_NONE` dari referensi
+(tanpa border, bukan border tak terlihat). Bukan kegagalan.
+
+† Dua pengecualian border yang TIDAK mencapai 3,0:1 dan alasannya:
+Neon Bubbles 2,42:1 dan Retro Synthwave 2,63:1. Pink `#F50057` dan ungu
+`#D500F9` adalah warna gelap menurut luminansi (kanal G≈0), jadi mencapai
+3,0:1 butuh border hampir opak (alpha ≥ 0,9) — bingkai neon penuh yang
+justru akan menusuk mata dan melanggar aturan 6. Pada 3px + rect border
+ganda yang digambar `Main.cpp` (satu rect lagi warna sama di atas border
+jendela), keduanya sudah jelas terlihat. Diterima sadar, dicatat di sini.
+
+Temuan audit sebelum perbaikan: **teks samar (faint) GAGAL di semua 12
+preset** (1,75–2,53:1 — hint/disabled nyaris tak terbaca); border GAGAL di
+Graphite Gold / Midnight Emerald / Ember Slate (1,48–1,52:1) dan di empat
+preset port (1,32–2,82:1); teks di atas tombol aktif nyaris gagal di Hacker
+Matrix (3,00:1) dan Clean Minimalist (3,07:1). Sesudah perbaikan: semua
+pasangan teks ≥ target; semua border ≥ 3,0:1 kecuali dua pengecualian † di
+atas; hierarki faint < dim < secondary < text terjaga di semua preset
+(diverifikasi programatik).
+
+### 14.4 Perubahan per preset / style (lama → baru, file:baris)
+
+`Menu/Theme.cpp` — hanya nilai warna (dan 2 mode warna di tabel preset):
+
+- Pilihan aksen Custom, baris 24–28: `"Black" #000000` → `"Slate"
+  #78909C` (aturan 7 — aksen hitam tak terlihat di tema gelap).
+- Royal Violet, baris 222/226: faint `#5D5470` → `#7E7391`;
+  `borderAlpha` 0,60 → 0,65.
+- Graphite Gold, baris 236/240/249/250/252: windowBg `#0D1117` →
+  `#11161D` (dulu = bg, tanpa split elevasi); frame `#1F2733` →
+  `#12161D` (dulu = raised); dim `#6E7781` → `#7B848F`; faint `#484F58`
+  → `#6B7480`; border `#2A3340` → `#5A6B80`.
+- Midnight Emerald, baris 261/264/272/273/275: windowBg `#070D16` →
+  `#0A121D`; frame `#16283A` → `#0C1826`; dim `#5F7285` → `#6E8296`;
+  faint `#3D4E60` → `#63768A`; border `#1E3448` → `#546B84`.
+- Ember Slate, baris 283/286/294/295/297: windowBg `#141210` →
+  `#1A1712`; frame `#2B2620` → `#191512`; dim `#77695C` → `#94866F`;
+  faint `#54493E` → `#7A6C5C`; border `#3A322A` → `#7A6A58`.
+- Cyber Plexus, baris 316–317: faint `#4E6172` → `#71859A`;
+  `borderAlpha` 0,35 → 0,55.
+- Hacker Matrix, baris 325: dim `#007A40` → `#009E58`; faint `#004D28`
+  → `#007A44`. Border tetap `None` (0,0).
+- Neon Bubbles, baris 337–338: dim `#9A7E8C` → `#A88C9A`; faint
+  `#5F4A55` → `#8A6E7D`; `borderAlpha` 0,35 → 0,75; **colorMode
+  `Rainbow` → `Accent`** (§14.6).
+- Clean Minimalist, baris 344–345: faint `#555555` → `#7A7A7A`;
+  `borderAlpha` 0,35 → 0,55.
+- Hexagon Sci-Fi, baris 351–352: faint `#5F5A3E` → `#837C58`;
+  `borderAlpha` 0,35 → 0,55.
+- Retro Synthwave, baris 363–364: dim `#9678AC` → `#A486B8`; faint
+  `#5A4666` → `#866A96`; `borderAlpha` 0,50 → 0,75; **colorMode
+  `Rainbow` → `Accent`** (§14.6).
+- Zeus Lightning, baris 371–372: faint `#4E6172` → `#71859A`;
+  `borderAlpha` 0,50 → 0,65.
+- Custom (cabang `PaletteFor`, baris 409–410): dim `#8A8098` →
+  `#9A90A8`; faint `#5D5470` → `#7E7391`; `borderAlpha` 0,35 → 0,55.
+- Wash hover/active di `Apply()`, baris 516–517/522–523/552 (angka alpha
+  adalah bagian dari warna): ButtonHovered 0,35 → 0,30; ButtonActive
+  0,60 → 0,50; HeaderHovered 0,25 → 0,20; HeaderActive 0,45 → 0,35;
+  TextSelectedBg 0,35 → 0,30. Alasan: aksen terang (putih/kuning) mengangkat
+  tombol terlalu jauh ke arah aksen sehingga teks di atasnya jatuh ke
+  ~3,0:1 (Clean Minimalist, Hacker Matrix).
+
+`Menu/AnimatedBg.cpp` — hanya nilai warna/alpha (§14.5), baris 156/222/
+309/345/349/355/357/420/655/852/871.
+
+`Tool/Esp.cpp` baris 237 dan `Tool/Chams.cpp` baris 33–34/123–124
+(§14.5). `Esp.h` TIDAK diedit (di luar wewenang file workstream ini) —
+usulan di §14.8.
+
+### 14.5 Desaturasi Rainbow & partikel (sumber utama "sakit mata")
+
+Satu prinsip: spektrum boleh berputar, tapi tidak pernah neon penuh.
+
+- `SpinColor` (`AnimatedBg.cpp:156`): S 0,85 V 1,0 → **S 0,62 V 0,88**.
+  Ini yang dipakai mode Rainbow untuk bubble, garis plexus, aurora, grid
+  hex, dan rain Matrix — satu perubahan menjinakkan semuanya.
+- `BorderColor` RGB & Gradient (`AnimatedBg.cpp:852,871`): S 0,85 V 1,0 →
+  **S 0,62 V 0,88**. Border RGB tidak lagi berkedip cyan neon penuh.
+- Aurora (`AnimatedBg.cpp:222`): alpha dasar 25,0 → **18,0** per ring —
+  cakram halo magenta di screenshot menyusut jadi glow lembut.
+- Bubble (`AnimatedBg.cpp:345/349/355/357`): isi 60 + size/4,6×110 (maks
+  ~170) → **50 + size/4,6×80** (maks ~130); outline +90 → **+55** (dulu
+  maks 255 = cincin opak penuh); specular putih 160 → **120**.
+- Plexus (`AnimatedBg.cpp:309`): alpha garis maks 190 → **150**.
+- Hex (`AnimatedBg.cpp:420`): alpha outline 30 + scan×160 (maks 190) →
+  **25 + scan×120** (maks 145).
+- Lightning flash (`AnimatedBg.cpp:655`): `(maxAlpha-150)/3` → **/4** —
+  kilat putih fullscreen puncak ~35 alpha → ~26.
+- ESP rainbow (`Esp.cpp:237`): S 1,0 V 1,0 → **S 0,72 V 0,92**.
+- Chams rainbow (`Chams.cpp:123–124`): S 1,0 V 1,0 → **S 0,72 V 0,92**;
+  warna tetap in-wall (1,0, 0,22, 0,25) → merah lembut (dulu merah murni
+  1,0,0); visible (0,25, 1,0, 0,45) → hijau lembut (dulu hijau murni
+  0,1,0). Makna merah = di balik tembok / hijau = terlihat dipertahankan.
+- Yang SENGAJA tidak diubah: warna tetap ESP (`Esp.h`, lihat §14.8),
+  grid/sun Synthwave (matahari emas memang identitas preset), kepala rain
+  Matrix putih, warna HP bar hijau/kuning/merah (mengodekan HP, bukan
+  identitas).
+
+### 14.6 Penyimpangan dari referensi MenuTheme (sadar, bisa dikembalikan)
+
+1. Neon Bubbles & Retro Synthwave: `colorMode` referensi `COLOR_RAINBOW`
+   → `COLOR_ACCENT`. Referensi Java memang rainbow untuk keduanya, tapi
+   rainbow + aksen jenuh = kombinasi yang dikeluhkan user di HP. Bubble /
+   grid / sun kini mengikuti SATU hue aksen preset (pink `#F50057` /
+   ungu `#D500F9`). Mode Rainbow tetap bisa dipilih manual di Settings —
+   tapi kini spektrumnya sudah dijinakkan (§14.5).
+2. Pilihan aksen "Black" `#000000` → "Slate" `#78909C` (aturan 7).
+3. `glow` Zeus Lightning tetap 10 (nilai referensi) — dicek: `GlowMul`
+   di-clamp 1,5 di `DrawAurora`/`DrawSynth`, jadi glow 10 identik dengan
+   glow 7; mengubahnya tidak mengubah apa-apa secara visual.
+4. Clean Minimalist tetap putih-di-atas-hitam (kontras ekstrem adalah
+   identitas presetnya). Kalau masih terasa menyilaukan di HP, itu sifat
+   presetnya — bukan cacat — dan user tinggal pilih preset lain.
+
+### 14.7 Usulan perubahan warna di `Main.cpp` (TIDAK diedit — milik workstream persistensi)
+
+- Banner DEMO MODE (baris 564–565): bg `(0.35, 0.26, 0.05)` = `#59420D`,
+  teks `(1.0, 0.84, 0.47)` = `#FFD678` — kontras **6,85:1, LULUS**, tidak
+  perlu diubah. (Hue cokelat-zaitunnya tidak sekeluarga dengan tema, tapi
+  banner memang penanda khusus — biarkan.)
+- Teks kosong Tracer (baris 670): `IM_COL32(255, 0, 0, 255)` merah murni
+  "No traced method has been called yet" — kontras 4,38:1 di Royal Violet
+  (4,73:1 di Graphite Gold). Lulus 3,0:1 tapi merah murni menusuk;
+  usulan: `#FF6B61` (atau danger tema `#FF5C5C`) supaya selaras dengan
+  danger palette.
+- Ikon tab emas (baris 462): `#FFD479` — 12,46:1, lulus, tidak diubah.
+- Tidak ada nilai default warna tema lain di `Main.cpp` yang perlu berubah
+  (tema di-load dari `Theme::Apply`; `customAccent` di-load dari config).
+
+### 14.8 Usulan default warna ESP di `Esp.h` (TIDAK diedit — di luar daftar file workstream ini)
+
+Default `Config` saat ini (murni, S=100%): box/line `(0, 1, 0.3)` =
+`#00FF4D`, skeleton `(0, 0.86, 1)` cyan, visible `(0, 1, 0)` hijau murni,
+hidden `(1, 0, 0)` merah murni. Usulan (prioritas rendah — overlay tipis
+di atas game, bukan fullscreen; dan mode demo memakai warna
+`DemoMode.cpp`, bukan ini): box/line `(0.10, 0.95, 0.35)`, skeleton
+`(0.10, 0.80, 1.0)`, visible `(0.10, 0.95, 0.30)`, hidden
+`(1.0, 0.25, 0.25)`. Hue dan makna dipertahankan, saturasi dilembutkan.
+Catatan: komentar `Esp.h` yang menyebut rainbow "full saturation/value"
+sudah tidak akurat setelah `Esp.cpp:237` diubah — perbarui komentar itu
+saat `Esp.h` disentuh.
+
+### 14.9 Yang tetap butuh mata manusia di HP (jujur — tidak bisa dibuktikan dari VM)
+
+1. Apakah mauve `#803E4A` di title bar / collapsing header / tab aktif
+   hilang di build baru (§14.1)? Kalau masih muncul, itu BUKAN nilai
+   palet — cari di pipeline render / build.
+2. Apakah bubble/plexus/aurora yang sudah dijinakkan terasa nyaman di
+   layar HP sungguhan (kecerahan layar HP jauh lebih tinggi dari
+   screenshot)? Cek Royal Violet + Bubbles/Rainbow/RGB — kombinasi yang
+   dipakai user saat screenshot.
+3. Apakah border baru (terutama pink Neon Bubbles 2,42:1 dan ungu
+   Retro Synthwave 2,63:1) terlihat jelas di layar, dan apakah border
+   Graphite Gold / Midnight Emerald / Ember Slate yang baru tidak terlalu
+   mencolok?
+4. Apakah teks samar yang baru (3,24–4,18:1) cukup terbaca untuk hint dan
+   teks disabled — tanpa membuat hierarki terasa "semua sama terang"?
+5. Apakah wash hover/active yang ditipiskan masih memberi feedback sentuh
+   yang terasa (tombol/header saat ditekan)?
+6. Chams rainbow + warna lembut baru HANYA bisa dinilai di dalam game
+   sungguhan (bukan demo) — begitu juga ESP rainbow.
+7. Clean Minimalist (putih-di-hitam) dan Hexagon (kuning-di-hitam):
+   apakah masih menyilaukan di kecerahan penuh HP?
+8. Seluruh penilaian di atas memakai screenshot JPEG — kompresi + profil
+   warna HP bisa menggeser hue; yang menentukan adalah mata user di HP.
+
+### 14.10 Verifikasi ronde ini
+
+Host (VM, tanpa emulator/KVM/NDK): `Theme.cpp`, `AnimatedBg.cpp`,
+`Esp.cpp`, `Chams.cpp` — `g++ -fsyntax-only -std=c++20` ✅ (dengan stub
+`jni.h` dari JDK 17 + stub `android/log.h` di `/tmp/stubs` + stub GLES3
+dari `tests-host/stubs` + `json/single_include`; tanpa stub, gagal di
+header NDK yang memang tidak ada di VM — artefak host, bukan error kode).
+Rasio kontras di §14.3 dihitung DUA kali: dari nilai rencana, lalu dari
+nilai yang di-parse kembali dari `Theme.cpp` yang sudah diedit — keduanya
+identik (0 mismatch), "ALL CHECKS PASS". `Main.cpp` tidak diedit dan tidak
+dicek (bukan wewenang). Belum terverifikasi tanpa HP: semua poin §14.9,
+plus apakah tema tersimpan antar-restart (milik workstream persistensi).
+
+## §15 — WORKSTREAM 5: ARTIFEX -> GENERATOR (fix round 2, 30 Nov 15:12–15:45 WIB)
+
+Referensi: screenshot ARTIFEX // IL2CPP (`~/workspace/user/files/1000785071_1_r7ai.jpg`):
+sidebar Tools / Favorites (badge 0) / ESP (8) / Tracer (0) / Strings / Dumper /
+Backups (0) / Inspector / Speed / Settings; footer "Unity 2022.3.62f3"; sub-tab
+Object Scanner, Bone Finder, Camera, Visual, ESP LOG; banner "ESP ACTIVATED [ON]";
+checkbox Box/Line/Name/HP/Pos/Skeleton; seksi "BOX & GEOMETRY" (Box Style, Box Width
+Ratio 0.80, Head Height 1.00, Box Y Offset -8) dan "TRACER LINE"; catatan "Prefer
+Animator source. Crash logs -> Download/Artifex_ESP_Crash"; box otomatis foot->head.
+
+Yang ditiru: BUKAN tampilannya mentah-mentah (Libtool tidak punya sidebar — layout
+tetap milik Workstream 4), melainkan ALUR KERJANYA: analisis (pseudocode/hex/strings)
+terhubung LANGSUNG ke generator, tanpa salin manual. Semua fitur di bawah ini
+dibangun terhadap struktur yang SUDAH ada (`ModMenuGenerator::CollectedFeature` +
+`AddFeature`, `PatchPresets`, `Disassembler::Insn`) — tidak ada struktur fitur
+paralel yang baru.
+
+### 15.1 File baru (milik Workstream 5) + edit yang diizinkan
+
+| File | Isi |
+|---|---|
+| `Tool/AnalysisBridge.h/.cpp` | Inti jembatan: `AnalyzeMethod()` (nama, offset relatif via dladdr, byte asli, disassembly, saran), `SuggestFromPseudocode()` (pola instruksi -> saran patch), `AddToGenerator()` (masuk ke `ModMenuGenerator::Features()`), `SearchStringInMethods()`, `DrawAnalysisPanel()` (panel di tab Opcode), `DrawArtifexPanel()` (sub-tab Strings/Inspector/Backups/Object Scanner/Tracer/Speed) |
+| `Tool/Inspector.h/.cpp` | Nilai live field/object (`InspectObject`, `SetFieldValueText`), `FindGetter()`, panel Inspector + panel Strings |
+| `Tool/Backups.h/.cpp` | Simpan/kembalikan patch (`SaveBackup`, `SaveBackupForMethod`, `RestoreBackup` via `MemoryPatch::createWithHex`, persistensi JSON `artifex_backups.json`) |
+| `Tool/ObjectScanner.h/.cpp` | Scan object per nama class (`ScanClass` via `GC::FindObjects`), tombol Inspect / Jadikan target ESP / Favorit |
+| `Tool/Tracer.h/.cpp` | Daftar hit dari `hookerMap` yang SUDAH ada (`GetHits`), + Speed (`UnityEngine.Time.timeScale`) |
+| `Tool/ModMenuGenerator.h/.cpp` | DITAMBAH SAJA: `HasFeature()` + `AddFeatureFromAnalysis()` (pembungkus di atas `AddFeature()`, melaporkan "Ditambahkan"/"Diperbarui" ke status). Logika generate TIDAK diubah |
+| `CMakeLists.txt` | 5 file `.cpp` baru didaftarkan di `LOCAL_SRC_FILES` |
+
+TIDAK disentuh: `Menu/Theme.cpp`, `Menu/AnimatedBg.cpp`, `Tool/Esp.cpp`,
+`Tool/Chams.cpp`, file Java apa pun, region config `Main.cpp`,
+`Tool/ClassesTab.cpp`, `Tool/Disassembler.cpp`, `Tool/LuaRunner.cpp`,
+`Main.cpp` (integrasinya spesifikasi di §15.6 — koordinator yang menerapkan).
+
+### 15.2 Alur analisis -> generator (contoh konkret)
+
+Contoh: user membuka `StoreManager::AddCoins` di tab Opcode.
+
+1. `AnalyzeMethod(method)` mengisi: class `StoreManager`, method `AddCoins`,
+   return `System.Void`/`System.Int32` (apa adanya dari game), offset relatif
+   mis. `0x1079728` (dladdr terhadap base `libil2cpp.so`; bila dladdr gagal,
+   offset = alamat absolut + flag `offsetRelative == false` + peringatan di UI),
+   byte asli mis. `20 00 80 52 C0 03 5F D6`, dan saran:
+   - dari nama (auto-detect `PatchPresets::Detect`): `currency-add`
+     "Add Currency (Coins/Gems)" = `999999`, skor 88;
+   - dari pseudocode (pola `mov w0, #N; ret` bila ada): `return_int` = N,
+     skor 75, berlabel "dari pseudocode".
+2. Panel menampilkan **"Saran patch (periksa dulu)"** + alasan tiap saran.
+3. User tekan **"Add to Mod Menu"** pada saran `currency-add` ->
+   `ModMenuGenerator::AddFeatureFromAnalysis(method, "currency-add", "")` ->
+   `AddFeature()` merakit patch bytes (tanpa apply ke game), membaca byte asli,
+   menghitung offset — fitur masuk `Features()` dengan
+   `displayName = "StoreManager::AddCoins"`, `offsetHex = "0x1079728"`,
+   `hexBytes` patch, `originalHexBytes`, `resolvedKind = "return_int"`,
+   `patchValue = "999999"`. Backup byte asli otomatis tersimpan
+   (`Backups::SaveBackupForMethod`).
+4. User tekan **"Generate Lua"** -> langkah 3 + `GenerateLuaScript("ArtifexAnalysis",
+   Tool)` -> script toggle `menu` (bentuk §9.3a) tampil di panel + tombol Copy.
+5. Di tab **Generator** (sudah ada, §9.4) fitur itu muncul di "Patch dari Tools
+   (otomatis)" -> "Generate main.cpp" / "Generate Lua Script" seperti biasa.
+   Tidak ada input ulang, tidak ada salin manual dari pseudocode.
+
+Contoh kedua: `Player::TakeDamage` (void) -> saran `god-nodamage` (Nop, skor 85)
+atau pola pseudocode `ret` pertama -> "Lewati method (ret saja)" -> fitur
+`TakeDamage -> nop`.
+
+### 15.3 Per fitur — cara kerja singkat
+
+- **AnalysisBridge / SuggestFromPseudocode.** Pola yang dikenali (arm64):
+  `ret` pertama -> lewati method; `mov/movz/movk w0, #N` + ret -> return_int N
+  (bool: 1 -> return_true, 0 -> return_false); `mov w0, wzr` -> 0;
+  `mov x0, xzr` + return string -> return_string_empty; `fmov s0, #F` + ret ->
+  return_float F. Bila ada branch/call sebelum ret, skor diturunkan (55) dan
+  alasan menyebutkannya. Fallback `.word` / "(unreadable address)" -> TIDAK
+  bersaran. Kompatibel dengan Workstream 4: `Pseudocode::Build` memakai
+  `Disassembler::Insn` yang sama, dan `AnalyzeMethod` hanya butuh `MethodInfo*`
+  (ia disassemble sendiri) — jadi integrasi Opcode tidak bergantung pada
+  struktur internal pseudocode WS4.
+- **Strings.** Panel input string + nama class -> `FindClass` -> semua method
+  class itu -> `SearchStringInMethods`: cocok bila nama method / nama class /
+  nama field mengandung query, atau byte mentah awal method mengandung query
+  sebagai UTF-8. Tiap hasil berlabel jenis kecocokan + tombol "Add to Mod Menu"
+  (saran teratas method itu). JUJUR: ini KANDIDAT, bukan bukti — string literal
+  IL2CPP sering hanya ada di metadata, bukan di kode method.
+- **Inspector.** `InspectObject` membaca field lewat `FieldInfo::getValue<T>`
+  (Int16/32/64, UInt, Single/Double, Boolean, String, Object) — tanpa asumsi
+  offset mentah. "Edit" menulis balik lewat `setValue<T>` (parse gagal = tidak
+  ditulis). "Saran patch dari nilai ini": cari getter `get_<Field>` ->
+  `AnalyzeMethod` -> saran pertama dengan nilai DITIMPA nilai live yang
+  terlihat -> `AddToGenerator`. Nilai live hanya ada di game yang jalan.
+- **Dumper -> generator.** Tidak ada kode baru yang dibutuhkan: dump `.cs`
+  (`Tool::Dumper`, sudah ada) memberi daftar class/method; user memilih method
+  itu di tab Tools -> jembatan §15.2 yang mengisi generator. (Parser dump ->
+  pre-fill generator dicatat sebagai rencana, §15.7.)
+- **Backups.** Satu backup = satu fitur generator (displayName, lib, offset,
+  originalHex, patchHex, kind, value). `RestoreBackup` menulis byte asli
+  kembali via `MemoryPatch::createWithHex(lib, offset, originalHex).Modify()`,
+  lalu MEMBACA ULANG byte saat ini dan menampilkannya untuk dibandingkan.
+  Menolak restore bila offset tak bisa diparse (kemungkinan alamat absolut dari
+  dladdr yang gagal). Persistensi JSON `artifex_backups.json` — catatan:
+  `Util::FileWriter` MENAMBAH `getDataPath()` sendiri ke nama file, jadi modul
+  ini hanya memberi nama file polos. `Count()` untuk badge "Backups (N)".
+- **Object Scanner.** `ScanClass(namaClass)` -> `FindClass` -> `GC::FindObjects`
+  (maks 200). Per baris: "Inspect" (set target Inspector), "Jadikan target ESP"
+  (`Esp::GetConfig().targetClass` + `SaveConfig()`), "Favorit" (pakai
+  `ClassesTab::ToggleFavorite`/`IsFavorite` dari `Tool::GetFirstTab()` — sumber
+  yang SAMA dengan tab Tools, jadi badge Favorites menghitung satu sumber).
+  Object yang belum di-load / sudah di-GC tidak muncul — itu keterbatasan
+  `FindObjects`, bukan bug panel.
+- **Tracer.** TIDAK memasang hook baru: membaca `hookerMap` (Main.cpp/Tool.cpp)
+  yang sudah diisi "Trace all" / HookerView, diurutkan hit terbanyak dulu. Tiap
+  baris "Add to Mod Menu" (saran teratas method itu). Method yang terpanggil di
+  game = kandidat patch yang nyata dieksekusi.
+- **Speed.** `UnityEngine.Time.timeScale` via `invoke_static_method`
+  (`get_timeScale`/`set_timeScale`), slider 0.1x–3.0x + preset 0.5x/1.0x/2.0x,
+  clamp 0.05–5.0. Bila class Time tidak ada, panel menampilkan itu.
+- **Yang dari screenshot ARTIFEX yang TIDAK dibuat di sini:** Bone Finder
+  (tulang asli butuh `Animator.GetBoneTransform` — ESP di sini masih estimasi
+  dari kotak, lihat `Esp.h`), Camera info (sudah tercakup sebagian oleh
+  resolve kamera ESP), ESP LOG (log crash ESP — belum ada; crash log ESP
+  dicatat di §15.7), Visual (sub-tab ESP — milik tab ESP, bukan modul ini).
+  Semuanya dicatat di §15.7, BUKAN diklaim sudah ada.
+
+### 15.4 Label kejujuran (aturan UI modul ini)
+
+- Setiap saran berlabel **"Saran patch (periksa dulu)"** di panel, dan
+  `FormatAnalysisSummary` menulis "heuristik, bukan kepastian".
+- Auto-detect hanya membaca nama + return type; saran pseudocode hanya membaca
+  pola instruksi awal. Analisis statis TIDAK bisa menjamin patch benar di semua
+  game (efek samping, overload, pemanggil tak terduga). User selalu bisa
+  mengedit field di tab Generator sebelum generate.
+- String search berlabel "kandidat"; byte mentah berlabel "belum tentu string
+  literal yang dipakai method itu".
+
+### 15.5 Verifikasi host (VM, tanpa emulator/KVM/NDK)
+
+`g++ -fsyntax-only -std=c++20 -Wall` (stub `jni.h` + `android/log.h` dari
+`tests-host/stubs` + `/tmp/stubs`, `json/single_include`, `asmjit/src`):
+`AnalysisBridge.cpp`, `Inspector.cpp`, `Backups.cpp`, `ObjectScanner.cpp`,
+`Tracer.cpp` — ✅ semua lolos. `ModMenuGenerator.cpp` — 2 error yang SUDAH
+DIKENAL dari sebelum workstream ini (artefak host-JNI `AttachCurrentThread`,
+baris 300 + 1155, sama seperti catatan §13/§14.10); tidak ada error dari
+`HasFeature`/`AddFeatureFromAnalysis` yang baru. Dua bug nyata ditemukan +
+diperbaiki saat cek: (1) `Inspector.cpp` belum include `Il2cpp/Il2cpp.h`
+(`FindClass`/`GetFieldValueObject` tak ketemu); (2) `ObjectScanner.cpp`
+memanggil fungsi khayal `s_label_class` (typo saat tulis — diganti assignment
+langsung); (3) `Backups.cpp` sempat memberi path lengkap ke `FileWriter`
+yang sudah menambah `getDataPath()` sendiri (double-prefix — diperbaiki, lihat
+komentar di kode) + include json yang benar `nlohmann/json.hpp`.
+
+Harness `tests-host/build.sh` (milik Workstream 1, SUDAH ADA saat selesai):
+dijalankan 2×, hasil: `bash -n` OK, tapi EXIT 1 — gagal BUKAN di file workstream
+ini: (a) `KittyMemory.cpp` tidak ter-compile di host (`memset`/`strstr`/
+`uintptr_t` tak dideklarasi — kurang include `<cstring>`/`<cstdint>`, file
+pre-existing yang tidak disentuh workstream ini) sehingga target
+`patcher`/`modmenu`/`lua_restore` tidak terbentuk; (b) `test_rainbow` FAIL
+(NaN di `Esp::RainbowColor` + vertex non-finite di `Esp::Draw` extreme —
+wilayah WS1/ESP, bukan modul ini). `build.sh` TIDAK mereferensikan satu pun
+file Workstream 5 (grep = 0) — tidak ada test harness untuk modul ini; tes
+host untuk `SuggestFromPseudocode`/`SearchStringInMethods` dicatat di §15.7.
+Jalankan pertama sempat menampilkan error sintaks `build.sh` baris 116–117
+yang HILANG saat dijalankan ulang (file sedang diedit WS1 saat itu) — bukan
+teman dari workstream ini.
+
+### 15.6 SPESIFIKASI PATCH INTEGRASI TERTUNDA (koordinator yang menerapkan)
+
+File-file ini dimiliki workstream lain dan sedang diedit paralel — TIDAK
+diedit oleh Workstream 5. Anchor di bawah DIVERIFIKASI masih ada saat
+penulisan §15 ini (grep, 30 Nov 15:45 WIB); bila anchor sudah berubah saat
+koordinator menerapkan, JANGAN dipaksakan — sesuaikan dengan struktur baru
+WS4 dan catat perubahannya di sini.
+
+**Spec A — tombol analisis di tab Opcode (`Tool/ClassesTab.cpp`, milik WS4).**
+Include baru (di atas file, berdampingan dengan baris yang sudah ada):
+```cpp
+#include "Tool/AnalysisBridge.h"
+```
+Anchor (baris ~1485, masih ada):
+```cpp
+            if (ImGui::BeginTabItem("Opcode"))
+            {
+                if (method->methodPointer)
+                {
+                    auto insns = Disassembler::Disassemble(method->methodPointer);
+                    std::string text = Disassembler::Format(insns);
+                    ImGui::Text("Capstone: %s",
+                                Disassembler::Available()
+                                    ? "OK (via Frida)"
+                                    : "not available - hex dump only");
+                    ImGui::TextUnformatted(text.c_str());
+                    if (ImGui::Button("Copy"))
+                        ImGui::SetClipboardText(text.c_str());
+                }
+```
+Sisipkan SETELAH pane pseudocode WS4 + tombol Copy-nya, masih di dalam
+`BeginTabItem("Opcode")` (ganti blok di atas hanya bila WS4 belum menggantinya
+dengan pane pseudocode — bila sudah, sisipkan setelah pane pseudocode):
+```cpp
+                // Jembatan analisis -> generator (Workstream 5, REDESIGN §15.2):
+                // method yang sedang dibuka -> saran patch -> Add to Mod Menu.
+                {
+                    static AnalysisBridge::AnalyzedMethod analyzed;
+                    static MethodInfo *lastMethod = nullptr;
+                    if (lastMethod != method)
+                    {
+                        analyzed = AnalysisBridge::AnalyzeMethod(method);
+                        lastMethod = method;
+                    }
+                    ImGui::Separator();
+                    AnalysisBridge::DrawAnalysisPanel(analyzed);
+                }
+```
+Catatan: `method` adalah parameter `MethodViewer(klass, method, ...)` yang
+sudah ada di scope itu. `AnalyzeMethod` mendisassemble sendiri — tidak butuh
+`insns` WS4.
+
+**Spec B — tab "Analisis" baru (`Main.cpp`, milik WS3/WS4).**
+Include baru (di dekat baris 25, `#include "Tool/ModMenuGenerator.h"`):
+```cpp
+#include "Tool/AnalysisBridge.h"
+```
+Anchor (baris ~796, masih ada):
+```cpp
+        bool espOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("ESP").c_str());
+        DrawTabBarIcon(Icons::Tab::Esp);
+        if (espOpen)
+        {
+            if (Demo::IsDemoMode())
+                Demo::DrawEspSettings();
+            else
+                Esp::DrawSettings();
+            ImGui::EndTabItem();
+        }
+```
+Sisipkan SETELAH blok itu (sebelum tab Generator):
+```cpp
+        bool artifexOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("Analisis").c_str());
+        DrawTabBarIcon(Icons::Tab::Tools); // ganti ikon bila WS4 menambah ikon Analisis
+        if (artifexOpen)
+        {
+            if (Demo::IsDemoMode())
+                ImGui::Text("Mode demo — Strings / Inspector / Backups / Object Scanner / "
+                            "Tracer / Speed butuh game sungguhan.");
+            else
+                AnalysisBridge::DrawArtifexPanel();
+            ImGui::EndTabItem();
+        }
+```
+Bila WS4 membangun sidebar ARTIFEX (bukan tab atas), panggil
+`AnalysisBridge::DrawArtifexPanel()` dari item sidebar "Analisis" sebagai
+gantinya, dan badge dihitung dari: Favorites =
+`Tool::GetFirstTab().favorites.size()`; Tracer = `Tracer::GetHits().size()`;
+Backups = `Backups::Count()`; ESP = jumlah entity frame terakhir (cache di
+sisi ESP — JANGAN panggil `Esp::Collect()` tiap frame hanya untuk badge).
+
+**Spec C — Dumper -> generator.** Tidak ada patch kode: alurnya manual lewat
+§15.2 (dump `.cs` -> pilih method di Tools -> jembatan). Bila koordinator mau,
+`Tool::Dumper()` bisa menambah tombol "Buka method pertama di Tools" — belum dispesifikasi karena `Dumper()` tidak mengekspos daftar method hasil dump.
+
+### 15.7 Rencana berikut (belum dibuat — jangan diklaim ada)
+
+1. Terapkan Spec A + B (§15.6) dan uji tap di HP (tombol "Add to Mod Menu"
+   dari Opcode benar-benar mengisi tab Generator).
+2. Test host untuk Workstream 5 di `tests-host` (tambah target di `build.sh`):
+   `SuggestFromPseudocode` dengan `Insn` buatan (`mov w0, #N; ret`, `ret` saja,
+   `fmov`, `movk` berantai, branch sebelum ret), `SearchStringInMethods`
+   dengan method stub, `Backups` round-trip JSON. (Butuh stub `MethodInfo` —
+   belum ada di `tests-host/stubs`.)
+3. Bone Finder (tulang asli via `Animator.GetBoneTransform(HumanBodyBones.*)`)
+   untuk menggantikan skeleton estimasi ESP — prasyarat: resolve Animator di
+   `Esp::GetResolved` (lihat §11.4 A8).
+4. ESP LOG: panel log hit/error resolve ESP + tulis crash log ke
+   `Download/Artifex_ESP_Crash` seperti catatan di screenshot referensi.
+5. Camera info: panel info kamera aktif (posisi, FOV, near/far) dari resolve
+   ESP yang sudah ada.
+6. Parser dump `.cs` -> pre-fill generator (Spec C lanjutan): pilih method
+   dari file dump tanpa membuka tab Tools dulu.
+7. Strings dari metadata: resolver string IL2CPP sungguhan (bukan hanya nama
+   + byte mentah) — butuh baca `global-metadata.dat` / string literal pool;
+   sampai itu ada, label "kandidat" di §15.3 tetap berlaku.
+8. Perbaiki harness `build.sh` yang gagal di §15.5 (include `<cstring>`/
+   `<cstdint>` di `KittyMemory.cpp` + investigasi `test_rainbow` NaN) — milik
+   WS1, bukan Workstream 5.
+
+### 15.8 Yang tetap butuh HP / game sungguhan (jujur)
+
+- Semua nilai live (Inspector), object hasil scan (Object Scanner), hit
+  tracer, timeScale, string resolve nyata, restore patch di memori game —
+  belum satu pun diuji di game; di VM hanya syntax check + logika murni.
+- Patch yang dihasilkan dari saran (termasuk contoh `AddCoins -> 999999`)
+  BELUM diuji di game nyata mana pun — saran tetap saran sampai diuji lewat
+  Call + dimainkan.
+- `dladdr` untuk offset relatif, `MemoryPatch::createWithHex` untuk restore,
+  dan `GC::FindObjects` untuk scanner — semuanya bergantung pada
+  libil2cpp.so yang termuat di proses game; di mode demo semuanya tidak jalan
+  (panel menampilkan pesan itu, bukan data palsu).
+- Build NDK/CI untuk 5 file `.cpp` baru belum dijalankan (VM tidak punya NDK)
+  — `CMakeLists.txt` sudah mendaftarkan mereka, tapi link Android tetap harus
+  dicek CI.
+
+## §16 — WORKSTREAM 4: OPCODE JADI PSEUDOCODE ALA IDA + UI RAPIH ALA ARTIFEX (fix round 2, 30 Nov 15:08–15:45 WIB)
+
+User 30 Nov 15:07 WIB (2 screenshot referensi): "Opcode itu salah, pseudocode dll seperti yang ada di gambar, dan dibuat lebih rapih lagi seperti di gambar satu lagi."
+Referensi: `~/workspace/user/files/1000785072_0_n9qc.png` (IDA Pro: tab IDA View / Pseudocode / Hex View / Strings; pane Pseudocode gaya C) dan `~/workspace/user/files/1000785071_1_r7ai.jpg` (menu ARTIFEX // IL2CPP: sidebar kiri + seksi berjudul + slider nilai-di-tengah).
+
+CATATAN PENOMORAN: tugas awal menyebut "§14", tapi §14 sudah dipakai workstream palet (audit warna, baris 1117) dan §15 oleh workstream 5 — bagian ini jadi §16 supaya tidak menimpa keduanya.
+
+### 16.1 Capstone jadi sumber utama — dan apa yang terjadi bila tidak tersedia (jujur)
+
+- Capstone SUDAH ter-link lewat `libfrida-gum.a` saat `USE_FRIDA` aktif (default `ON` di `CMakeLists.txt`, `frida-gum.h` me-rename simbol `cs_*` -> `_frida_cs_*`). `Disassembler::Disassemble()` / `DisassembleBytes()` memakai Capstone sebagai jalur UTAMA, kini dengan `CS_OPT_DETAIL` supaya target branch (B/BL/CBZ/CBNZ/B.cond/TBZ/TBNZ) terisi dari operand detail, bukan dari parse string.
+- `Disassembler::Available()` tidak berubah (true bila `cs_open` berhasil).
+- Bila `USE_FRIDA` TIDAK aktif (atau `cs_open` gagal, atau `cs_disasm` mengembalikan 0): JANGAN lagi diam-diam jatuh ke `.word` per 4 byte. Dipakai **dekoder ARM64 minimal** (`DecodeA64()` di `Tool/Disassembler.cpp`) yang menangani instruksi umum: MOVZ/MOVK/MOVN, ADD/SUB/ADDS/SUBS immediate (+ alias CMP), ADD/SUB register, ADR/ADRP, LDR/STR/LDRB/STRB/LDRH/STRH/LDRSW immediate (unsigned offset), LDR literal, LDP/STP (signed offset, pre/post-index), B/BL/B.cond/CBZ/CBNZ/TBZ/TBNZ, BR/BLR/RET, ORR/AND/EOR register (tanpa shift; alias MOV), SVC, NOP. Operand ditulis gaya Capstone supaya `Pseudocode` hanya perlu satu parser.
+- `.word` TETAP ada — tapi hanya untuk SATU instruksi yang memang tidak dikenali dekoder, bukan untuk seluruh method.
+- BATASAN dekoder (jujur): TIDAK ada SIMD/FP (FMOV/FADD/...), TIDAK ada multiply/divide, shift register, bitfield (UBFM/SBFM), conditional select (CSEL/CSET), load/store eksklusif atau atomik, dan TIDAK ada dekode Thumb/arm32 — dekoder ini A64 saja. Di build arm32 tanpa Frida, method Thumb akan tampil sebagai `.word` (ditulis jujur di UI sebagai "instruksi tidak terdekode", bukan disamarkan).
+- Capstone path TIDAK bisa diuji di host VM (libfrida-gum.a adalah arm64; hanya syntax check `-DUSE_FRIDA` yang lolos, tanpa warning baru). Dekoder minimal diuji host (lihat §16.5).
+
+### 16.2 Pseudocode — lifter satu-pass, BUKAN decompiler IDA
+
+File baru `Tool/Pseudocode.h/.cpp`. `Pseudocode::Build(insns, Options)`:
+
+- Lacak nilai simbolik register x0..x30: alamat (ADRP/ADR/LDR literal), string ter-resolve, immediate, variabel sementara `v8, v9, ...`, argumen masuk `a1..a4` (atau nama parameter bila diberikan).
+- Lipat ADRP+ADD menjadi alamat string -> argumen tampil sebagai `aUserGoldBarsAmount` (seperti screenshot IDA).
+- LDR/STR -> dereferensi `*(_QWORD *)(...)`, `*(_DWORD *)(a1 + 0x10)`, `*(_QWORD *)a1` (tanpa kurung bila tanpa offset — persis gaya IDA).
+- Slot stack `[sp, #off]` -> `var_XX` (mis. `var_1C = amount;`).
+- BL -> `vN = sub_XXXXXXX(args)`; nama dari `Options.symbols` bila diketahui, kalau tidak `sub_<hex>`; argumen = register x0..x3 yang sudah ditulis sejak masuk fungsi (heuristik — lihat batasan). Assignment dibuang (post-process) bila hasil call tidak pernah dipakai lagi -> `sub_1120(v9, v8);`.
+- CBZ/CBNZ/B.cond -> `if (v8 != 0) goto loc_1010;` + label `loc_1010:`; CMP sebelumnya dipakai untuk kondisi B.cond (`if (v8 == 0) goto ...`).
+- RET -> `return v9;` (atau `return;` untuk `System.Void`).
+- Instruksi yang tidak dikenali lifter dirender sebagai baris komentar `// <mnemonic> <operands>` supaya tidak hilang diam-diam.
+- Pewarnaan syntax di `Pseudocode::Draw()`: keyword = aksen tema, string = emas sekunder tema, nama fungsi = merah ala IDA, angka = ungu muda, alamat/komentar = abu-abu. Warna merah/ungu adalah warna syntax ala IDA, BUKAN warna palet UI — semua chrome UI (panel, tombol, sidebar) tetap ikut tema aktif.
+
+BATASAN (jangan klaim lebih di UI/dokumen): ini lifter satu-pass di atas disassembly — TIDAK ada analisis data-flow penuh, TIDAK ada rekonstruksi loop/struct/tipe, TIDAK ada estimasi aritas call (heuristik argumen BL di atas bisa salah bila callee menerima argumen masuk yang tidak tersentuh), dan nama fungsi/string HANYA yang diberikan pemanggil lewat `Options`. Di game nyata saat ini: nama method yang dipilih + nama parameter (dari `MethodViewer`) saja — target BL tampil sebagai `sub_XXXXXXX`, string yang dirujuk ADRP dari luar byte method TIDAK ter-resolve. Resolver string IL2CPP sungguhan (baca `global-metadata.dat` / string literal pool) adalah pekerjaan lanjutan (lihat §15.7 butir 7 — sama).
+
+### 16.3 Tab Opcode 4-pane (Disassembly / Pseudocode / Hex View / Strings)
+
+- `Tool/ClassesTab.cpp` (HANYA region tab Opcode di `MethodViewer`): tab Opcode lama (satu teks + "Capstone: not available - hex dump only") diganti tab bar 4-pane mengikuti pola tab IDA. Pane Hex View memakai `Disassembler::FormatHexView()` (16 byte/baris + ASCII); pane Strings memakai `Disassembler::FindStrings()` (run ASCII >= 4 karakter di byte method) + catatan jujur bila kosong. Setiap pane punya tombol Copy sendiri.
+- `Tool/DemoMode.cpp` (HANYA region tab Opcode demo): pane yang sama, memakai byte demo dari `Pseudocode::DemoForMethod()`.
+- API baru di `Tool/Disassembler.h`: `DisassembleBytes()` (murni, tanpa baca memori proses — dipakai demo + host test), `ReadBytes()` (byte mentah ter-probe, untuk Hex View/Strings), `FormatHexView()`, `FindStrings()`; `Insn` bertambah field `isBranch`/`branchTarget`.
+
+### 16.4 Data demo — byte ARM64 ASLI, konsisten dengan method demo
+
+`Pseudocode::DemoForMethod()` (di `Tool/Pseudocode.cpp`): byte asli untuk 3 method demo, base `0x1000`:
+
+- `AddCoins(amount)` — `sub sp,sp,#0x20; str w0,[sp,#0x1c]; adrp x0,#0x1000; add x0,x0,#0x40; bl sub_1110; mov x1,x0; ldr w0,[sp,#0x1c]; bl sub_1120; add sp,sp,#0x20; ret`, string table `{0x2040: "UserGoldBarsAmount"}`. Pseudocode yang dihasilkan (terverifikasi host test):
+  ```
+  var_1C = amount;
+  v8 = sub_1110(aUserGoldBarsAmount);
+  v9 = var_1C;
+  sub_1120(v9, v8);
+  return;
+  ```
+- `GetHealth()` — `ldr x8,[x0]; ldr x0,[x8,#0x20]; ret` ->
+  ```
+  v8 = *(_QWORD *)a1;
+  v9 = *(_QWORD *)(v8 + 0x20);
+  return v9;
+  ```
+- `IsPremium()` — `ldr w8,[x0,#0x10]; cbnz w8,loc_1010; mov w0,#0; ret; loc_1010: mov w0,#1; ret` ->
+  ```
+  v8 = *(_DWORD *)(a1 + 0x10);
+  if (v8 != 0) goto loc_1010;
+  v9 = 0x0;
+  return v9;
+  loc_1010:
+  v10 = 0x1;
+  return v10;
+  ```
+- Method demo lain (GetName/TakeDamage/PurchaseById/GetPrice) memakai byte generik (`mov w0,#1; ret`) — dilabeli contoh demo di UI.
+
+### 16.5 Layout ARTIFEX — struktur saja, warna ikut tema
+
+File baru `Menu/Layout.h/.cpp`: `SidebarItem()` (ikon draw-list + label + badge jumlah + bar aksen bila selected), `SectionHeader()` (bar aksen vertikal + judul kapital + garis), `SliderRowInt()`/`SliderRowFloat()` (slider penuh lebar, nilai di tengah, label di kanan), `StatusBanner()` (banner satu baris penuh, mis. `ESP ACTIVATED [ON]`), `Footer()` (garis + teks kiri/kanan).
+
+`Main.cpp` (HANYA region tab bar/layout): tab atas `mainTabber` diganti layout ARTIFEX — header (`LIBTOOL 1.0-dev` + toggle Fullscreen di kanan), sidebar kiri 200px (Tools, Tracer [badge = jumlah method ter-hook, hanya bila tidak kosong], Dumper, ESP, Generator, Lua, AI Agent, Settings), konten kanan, footer (`Unity: <versi>` / `Unity: tidak terdeteksi (demo)` + `Libtool 1.0-dev`). Isi tiap tab TIDAK berubah, hanya pembungkus `BeginTabItem` diganti `if (g_activeTab == ...)`. `changeToToolsTab` dihapus (diganti `g_activeTab = kTabTools` saat item Tracer di-hold). `TabLabelWithIconRoom`/`DrawTabBarIcon` kini tidak dipakai — dibiarkan (kompatibilitas), bukan dihapus.
+
+Diterapkan ke semua tab (di `Main.cpp`, tanpa menyentuh file milik workstream lain): `SectionHeader` di tiap tab (Tools/Tracer/Dumper/ESP/Generator/Lua/AI Agent/Settings) + `SectionHeader("Patch dari Tools (otomatis)")`, `SectionHeader("Your providers")`, `SectionHeader("Display"/"Theme"/"Info")` di Settings; `SliderRowInt` untuk 4 slider Settings (Kecepatan/Kepadatan/Glow/Opasitas background); `StatusBanner` di tab ESP mode normal (`Esp::GetConfig().enabled`). Isi panel ESP/Demo/Generator/Lua/AI yang hidup di `Esp.cpp`/`DemoMode.cpp`/`AiAgent.cpp` TIDAK diubah — kerapihan di dalam panel-panel itu milik workstream pemilik file.
+
+CATATAN PINDAH CHECKBOX FULLSCREEN: handler checkbox Fullscreen dipindah VERBATIM dari tab Tools ke header (termasuk semua `ConfigSet` windowW/windowH/windowX/windowY/fullScreen + `resetWindow`). Logika persistensi tidak diubah satu baris pun — hanya lokasi UI-nya. Workstream persistensi harap konfirmasi.
+
+### 16.6 File yang dibuat / diubah
+
+- DIBUAT: `Tool/Pseudocode.h/.cpp`, `Menu/Layout.h/.cpp`.
+- DIUBAH: `Tool/Disassembler.h/.cpp` (Capstone detail + dekoder ARM64 minimal + `DisassembleBytes`/`ReadBytes`/`FormatHexView`/`FindStrings` + `Insn::isBranch/branchTarget`), `Tool/ClassesTab.cpp` (HANYA region tab Opcode + include Pseudocode.h), `Tool/DemoMode.cpp` (HANYA region tab Opcode demo + include), `Main.cpp` (HANYA region tab bar/layout + include Layout.h), `CMakeLists.txt` (daftarkan `Tool/Pseudocode.cpp` + `Menu/Layout.cpp`).
+- TIDAK DISENTUH: `Menu/Theme.cpp`, `Menu/AnimatedBg.cpp`, `Tool/Esp.cpp`, `Tool/Chams.cpp`, file Java apa pun, region config di `Main.cpp` (selain pemindahan verbatim checkbox Fullscreen di atas).
+- KONKURENSI: workstream 5 berjalan paralel di tree yang sama saat workstream ini bekerja (file baru `Tool/AnalysisBridge.*`, `Tool/Backups.*`, `Tool/Inspector.*`, `Tool/ObjectScanner.*`, `Tool/Tracer.*` muncul 15:12–15:20 WIB; `CMakeLists.txt` kini memuat file kedua workstream). TIDAK ada tabrakan nama file/fungsi yang ditemukan (dicek 15:25 WIB: `AnalysisBridge.h` tidak include `Pseudocode.h`, tidak ada referensi `Pseudocode::`/`Layout::` di file WS5; semua file WS4 utuh — marker `LiftRegArith`/`g_activeTab`/`opcodeViews` terverifikasi). Bila WS5 juga menulis `Tool/Pseudocode.*` (klaim di MEMORY.md 15:23 WIB), yang ada di tree saat ini adalah versi WS4 ini — parent harap pastikan tidak ada versi lain yang tertimpa.
+
+### 16.7 Verifikasi host (VM, tanpa emulator/NDK)
+
+- Host test `/tmp/w4_test/test_main.cpp` (bukan bagian repo — scratch di /tmp): dekoder minimal + lifter + hex view + FindStrings. **ALL TESTS PASSED** (45+ checks): 3 method demo tanpa `.word` dan pseudocode persis seperti §16.4; cakupan dekoder 17 instruksi (movz+lsl, movk, stp pre-index, ldp post-index, b.eq, tbz, svc, ldr literal, strb, ldrh, add/and register, cmp, bl, ret, nop, `0xFFFFFFFF` -> `.word` satu-satunya); `FindStrings` menemukan `Hello @ 0x5003`. Test menemukan 5 bug nyata yang sudah diperbaiki: mask bit-31 dekoder (5 pola), pola pre-index LDP/STP (bit 11, bukan 10), byte demo ADRP (Rd=1 -> 0), CBNZ demo (target 0x100C -> 0x1010), format deref `*(_QWORD *)a1`.
+- Syntax check host (`g++ -fsyntax-only -std=c++20`, stub android/log.h + JDK 17): `Disassembler.cpp` (dengan dan tanpa `-DUSE_FRIDA`, tanpa warning baru), `Pseudocode.cpp`, `ClassesTab.cpp` (hanya warning lama: sign-compare/`%p`), `DemoMode.cpp`, `Layout.cpp` — semua LOLOS. `Main.cpp`: 3 error artefak host-JNI yang sudah dikenal — `AttachCurrentThread(&env, ...)` `JNIEnv**` -> `void**` di baris 103/245/286 (WithMainActivity/WithAiAgentConfig/WithLibtoolPrefs; kode yang TIDAK disentuh WS4; tugas menyebut 2, yang terhitung 3 dengan pola yang sama). TIDAK ADA error di region yang diubah WS4.
+- Harness workstream 1 `~/workspace/libtool-1.0-dev/tests-host/` SUDAH ADA saat WS4 selesai (build.sh ASan+UBSan) dan DIJALANKAN 30 Nov ~15:30 WIB: **build base GAGAL sebelum test apa pun jalan** — `KittyMemory/KittyMemory.cpp` tidak compile (missing `#include <cstring>` / `<cstdint>`: `strstr`/`uintptr_t` tidak dideklarasi). Ini kegagalan PRE-EXISTING milik WS1, sudah didokumentasikan di §15.7 butir 8 (bukan file WS4, bukan file WS4 yang disentuh) — tidak ada test harness yang berjalan atas kode WS4. Host test WS4 sendiri (`/tmp/w4_test/`, lihat atas) LOLOS penuh.
+- Build NDK/CI BELUM dijalankan (VM tidak punya NDK) — `CMakeLists.txt` sudah mendaftarkan file baru, tapi link Android tetap harus dicek CI.
+
+### 16.8 Yang tetap butuh HP / game sungguhan (jujur)
+
+- Disassembly method NYATA (Capstone di device, byte method IL2CPP asli — termasuk instruksi di luar cakupan dekoder minimal seperti SIMD/FP/multiply/CSEL).
+- String resolve NYATA (ADRP ke string literal game; saat ini hanya nama method + parameter yang diketahui; pane Strings hanya memindai byte method itu sendiri).
+- Nama fungsi BL NYATA (saat ini `sub_XXXXXXX` kecuali yang diberikan pemanggil).
+- Tampilan sidebar/header/footer/seksi di layar HP (lebar sidebar 200px, footer, banner ESP) — di VM hanya syntax check + logika murni; belum ada screenshot.
+- Perilaku tab Tracer di sidebar (badge jumlah hook, fallback ke Tools bila hook habis) di game nyata.
+
+### 16.9 Perbaikan 3 cacat Capstone + 2 wart dari uji game nyata — WS6 (fix round 2, 30 Nov 2026, ~15:41–16:00 WIB)
+
+Game uji: Sushi Drop Merge, Unity 2022.3.60f1 IL2CPP (`~/workspace/game-test/EVIDENCE.md`).
+Tiga cacat ditemukan di jalur Capstone (jalur yang dipakai di device, `USE_FRIDA` ON) +
+satu gap decoder minimal + dua wart `AnalysisBridge`. Semuanya diperbaiki dan diuji ulang
+dengan byte ARM64 nyata yang sama. Detail per item (file:baris mengacu ke tree sesudah perbaikan):
+
+1. **ADRP dilipat salah** (`Tool/Pseudocode.cpp` handler ADRP, `Tool/Disassembler.h`
+   `Insn::fromCapstone`). Akar: operand ADRP Capstone SUDAH alamat halaman absolut
+   (`adrp x0, #0x15EB000`), tapi lifter menambah page base lagi
+   (`(in.address & ~0xFFF) + imm` -> `0x1F726E8`, salah tepat sebesar page base;
+   `0xEA5800` vs `0x51E800`; `0x1F09000` vs `0x15E4000`), sehingga resolusi string via
+   alamat itu ikut gagal. Decoder minimal menulis offset halaman RELATIF (`#0xC64000`)
+   dan HANYA itu yang butuh page base. Nilai operand saja TIDAK bisa membedakan keduanya
+   (keduanya page-aligned, rentang sama) — maka ditambah flag `Insn::fromCapstone`
+   (di-set `true` hanya di `DisassembleCapstone`, default `false` di decoder minimal):
+   lifter memakai `imm` langsung bila dari Capstone, `(addr & ~0xFFF) + imm` bila dari
+   decoder minimal. ADR tidak berubah (kedua sumber sudah absolut). Bukti uji ulang
+   (kedua jalur): `v9 = sub_98983C(0x15EB6E8, a1, 0x51E800);`,
+   `v8 = *(_QWORD *)(0x15E4000 + 0x570);` (dan +0x578…+0x5A0).
+2. **`mov x0, sp` menimpa parameter** (`Tool/Pseudocode.cpp` handler `mov`). Akar:
+   Capstone merender `add x0, sp, #0` sebagai alias `mov x0, sp`; handler mov menyalin
+   nilai Unknown SP ke atas register parameter sehingga call jadi `sub_91B650(?)`.
+   Perbaiki: mov dari SP (`rs == 31`) dilewati — sama seperti ADD/SUB dengan `Rn == SP`
+   yang sudah dilewati — supaya nilai parameter tetap utuh. Bukti uji ulang (jalur
+   Capstone): `sub_91B650(a1, a1, a3, a4);` dan
+   `sub_1453630(v11, a1, 0x51E800);` (sebelumnya `sub_1453630(v11, ?, 0xEA5800);`).
+3. **Target branch TBZ/TBNZ salah** (`Tool/Disassembler.cpp`, loop detail Capstone).
+   Akar: loop mengambil IMM PERTAMA dan `break` — pada TBZ/TBNZ itu indeks bit (0),
+   bukan target — sehingga pseudocode `goto ?` dan label `loc_` hilang. Perbaiki: ambil
+   IMM TERAKHIR (hapus `break`; tiap IMM menimpa `branchTarget`). B/BL/CBZ/CBNZ/B.cond
+   hanya punya satu immediate, jadi perilaku mereka tidak berubah. Bukti uji ulang
+   (jalur Capstone): `if (((v10 >> 0) & 1) == 0) goto loc_9874D8;` + baris label
+   `loc_9874D8:` muncul.
+4. **ASR belum di dekoder minimal** (`Tool/Disassembler.cpp`, `DecodeA64`). `asr x8, x8, #3`
+   (`0x9343FD08`) dulu jadi `.word`. Ditambah sebagai alias SBFM: mask
+   `(w & 0x7F800000) == 0x13000000`, `opc == 00`, `N == sf`, `imms == 63/31`,
+   `shift = immr`; operand ditulis gaya Capstone (`asr x8, x8, #3`, desimal).
+   SBFM umum (sbfx, …) BUKAN alias dan tetap `.word` (jujur, lihat komentar cakupan di
+   `DecodeA64` + `Disassembler.h`). Bukti uji ulang (jalur minimal):
+   `0x0000009A9140: 08 FD 43 93  asr x8, x8, #3`, `(.word fallback: 0 dari 12)`
+   (sebelumnya 1 dari 12), pseudocode `// asr x8, x8, #3` — sama persis dengan jalur Capstone.
+5. **Wart saran kosong** (`Tool/AnalysisBridge.cpp`, 3 tempat). Akar:
+   `SuggestFromPseudocode` mengembalikan `SuggestedPatch` default (semua kosong, skor 0)
+   bila tidak ada pola nilai-kembali yang dikenali. `SuggestedFeatureName` kini memberi
+   fallback bermakna (`presetId` bila ada, kalau tidak `"Tanpa saran"`);
+   `FormatAnalysisSummary` melewati entri kosong dan — bila tidak ada saran sama sekali —
+   mencetak `(tidak ada saran — pola nilai-kembali tidak dikenali)`; `DrawAnalysisPanel`
+   melewati entri kosong yang sama (tanpa ini panel menampilkan baris kosong + tombol
+   "Add to Mod Menu" yang tidak bisa jalan). Bukti uji ulang (`test_analysis_ws6`,
+   Kasus 5, data nyata `il2cpp_domain_get`): sebelum
+   `SuggestedFeatureName =  (Il2Cpp::il2cpp_domain_get)` dan bullet
+   `-  [] =  (skor 0, dari nama/tipe):`; sesudah
+   `SuggestedFeatureName = Tanpa saran (Il2Cpp::il2cpp_domain_get)` dan baris
+   `(tidak ada saran — pola nilai-kembali tidak dikenali)`. Kasus 1–4 tidak berubah
+   (getter `return_int` skor 75, `return_false` skor 75 tetap LOLOS).
+
+Verifikasi host (VM, tanpa emulator/NDK): syntax check
+`g++ -fsyntax-only -std=c++20` LOLOS untuk `Disassembler.cpp` (dengan dan tanpa
+`-DUSE_FRIDA -D__aarch64__`), `Pseudocode.cpp`, `AnalysisBridge.cpp`, `Disassembler.h`.
+Harness dibangun ulang dari sumber yang diperbaiki di `~/workspace/game-test/ws6/`
+(`build_ws6.sh`; biner `test_minimal_ws6`, `test_capstone_a64_ws6`, `test_analysis_ws6`,
+ASan+UBSan, tanpa laporan sanitizer; biner diberi nama `*_ws6` supaya tidak menimpa
+artefak workstream 1 di `../harness/`). Diff output lama vs baru: jalur minimal hanya
+berubah di 3 baris ASR; jalur Capstone hanya berubah di baris-baris 3 cacat di atas
+— tidak ada regresi lain. Catatan build host (pre-existing, bukan WS6): link
+`libimgui.a` tests-host butuh flag sanitizer yang sama seperti `build.sh`;
+`ModMenuGenerator.cpp:300/1155` butuh `-fpermissive` di host
+(`JNIEnv**` -> `void**`, pola yang sama dengan catatan §16.7 tentang `Main.cpp`);
+`Il2cpp.cpp` tidak bisa dikompilasi di host (`gumpp.hpp` tidak ada) — dipakai
+`tests-host/build/il2cpp_stubs.o` sebagai gantinya. `Main.cpp` TIDAK disentuh.
+Tidak ada item tertunda karena anchor tidak cocok — semua anchor cocok, semua edit masuk.
+
+Yang tetap butuh HP / game sungguhan (jujur): perilaku Capstone di device ARM64
+sungguhan (host hanya mensimulasikan lewat `-D__aarch64__` + Capstone x86_64);
+resolusi string NYATA via alamat ADRP yang kini benar (string game tidak dipindai
+di host test ini); tampilan pseudocode hasil perbaikan di layar HP; `DrawAnalysisPanel`
+yang dilewati entri kosong (hanya logika, belum dilihat di UI).
+
+## §17 — WORKSTREAM 7: DUA BUG P0 DARI UJI INJECT GAME NYATA (fix round 2, 30 Nov 2026, ~16:31–17:05 WIB)
+
+Uji user 30 Nov 16:30 WIB, game Noodle (Playpass), 3 screenshot
+(`~/workspace/user/files/100078507{5,6,7}_*.jpg`): menu BISA dipencet di dalam game,
+class game asli ter-load (`Assembly-CSharp.dll`, 500 of 1719), split layout tampil.
+Dua bug P0 di bawah; bug split (pane detail split ≠ no-split) BUKAN wewenang workstream
+ini (workstream terpisah, 16:31 WIB).
+
+### 17.1 Bug 1 — Background animasi Plexus menutupi game di mode inject (PERBAIKAN MASUK)
+
+Akar masalah: `Menu/ImGui.cpp` `internalDrawMenu()` menggambar `AnimatedBg::Draw()` ke
+`ImGui::GetBackgroundDrawList()` full `io.DisplaySize` TANPA pandang mode — satu-satunya
+jalur gambar background (dipakai `swapbuffers_hook` inject maupun `onDrawFrame` demo).
+`AnimatedBg::Draw()` (`Menu/AnimatedBg.cpp:813-817`) mengisi rect itu dengan gradien
+opaque (`AddRectFilledMultiColor`, alpha = `bgAlpha` default 100 → 255) + aurora/plexus.
+Di mode inject frame game ada DI BAWAH (`needClear == false`, `glClear` dilewat di
+`internalDrawMenu`), tapi rect opaque ini menutupinya seluruhnya — screenshot
+`1000785075_2_52qc.jpg`: seluruh layar Plexus ungu, game tidak kelihatan, hanya jendela
+menu kecil di bawah layar. `Main.cpp` `draw_thread` TIDAK menggambar background (hanya
+UI Settings bg di `Main.cpp:1456+`); `Menu/AnimatedBg.cpp` sendiri tidak tahu mode.
+
+Perbaikan (`Menu/ImGui.cpp`, `internalDrawMenu`, + `#include "Tool/DemoMode.h"`):
+full-screen draw kini HANYA bila `Demo::IsDemoMode() && needClear` — (a) APK standalone
+tanpa game, (b) menu di surface sendiri (overlay GLSurfaceView / SurfaceView), bukan
+hook EGL ke game. Konjungsi (b) menutup celah fallback demo DI DALAM game: `on_init()`
+(`Main.cpp:2099/2137/2152`) masuk demo bila `libil2cpp.so` tidak ketemu / `Il2cpp::Init()`
+gagal — di proses game non-IL2CPP (mis. Mono) itu tetap game nyata yang harus terlihat.
+Di mode inject TIDAK ADA draw full-screen: luar jendela transparan, game terlihat;
+jendela menu tetap punya `WindowBg` tema sendiri. Update warna border per frame
+(`AnimatedBg::BorderColor`) tetap jalan di kedua mode (bukan background).
+Follow-up (belum): animasi background DI DALAM jendela menu — rect jendela baru
+diketahui setelah `menuAddress()` jalan, jadi perlu digambar dari `Main.cpp`
+`draw_thread` ke draw list jendela setelah `Begin`, bukan dari sini.
+
+### 17.2 Bug 2 — "Capstone: not available - hex dump only" di HP (AKAR: .so USANG, BUKAN CMake)
+
+Akar masalah — DIBUKTIKAN dari screenshot, bukan dugaan:
+1. Teks `"Capstone: not available - hex dump only"` TIDAK ADA di source saat ini.
+   Satu-satunya kemunculan: `notes-b.txt:85` dan `REDESIGN.md:1584` (mengutip tab
+   Opcode LAMA) + `REDESIGN.md:1730` (menyebut tab lama itu DIGANTI WS4). Source saat
+   ini (`Tool/ClassesTab.cpp:1512-1513`) menulis `"tidak tersedia — dekoder ARM64 minimal"`.
+2. Disassembly screenshot 10/10 `.word` — termasuk `stp`/`mov`/`ldr` yang dekoder
+   minimal WS4 (`DecodeA64`, `Tool/Disassembler.cpp`) SUDAH bisa dekode. Jadi `.so` di
+   HP dibuat SEBELUM WS4 (Opcode 4-pane + dekoder minimal, fix round 2) — build usang
+   yang di-inject ulang, bukan build dari head sekarang.
+3. `CMakeLists.txt` TIDAK cacat: `set(USE_FRIDA ON)` (baris 36) tanpa syarat;
+   `add_my_library` memanggil `add_definitions(-DUSE_FRIDA)` SEBELUM `add_library`
+   dan me-link `${CMAKE_SOURCE_DIR}/Frida/${CMAKE_ANDROID_ARCH_ABI}/libfrida-gum.a`
+   untuk KEDUA target (`Tool` debug, `Tool_fix_input` release) dan KEDUA ABI
+   (`Frida/arm64-v8a` + `Frida/armeabi-v7a` berisi `.a` di repo; CI
+   `.github/workflows/android.yml` mengunduh keduanya dari Frida 16.2.1).
+   Verifikasi host (CMake 3.28, pola fungsi disalin verbatim): baris kompilasi
+   KEDUA target mengandung `-DUSE_FRIDA` (`-DTool_EXPORTS -DUSE_FRIDA`,
+   `-DTool_fix_input_EXPORTS -DUSE_FRIDA`); `app/build.gradle` tidak meng-override
+   apa pun (tidak ada argumen CMake, `abiFilters` debug `arm64-v8a` saja, release
+   `arm64-v8a` + `armeabi-v7a` — keduanya tercakup Frida). `Available()`
+   (`Tool/Disassembler.cpp:598-612`) mengembalikan `false` HANYA bila `USE_FRIDA`
+   tidak terdefinisi ATAU `cs_open` gagal di runtime.
+   Jadi TIDAK ADA target/define yang salah di head sekarang — JANGAN ubah workflow CI
+   untuk ini (tidak ada perubahan `.github/workflows/android.yml` yang diperlukan).
+
+Perbaikan yang masuk (hardening, BUKAN akar masalah — lihat komentar di kodenya):
+`CMakeLists.txt` `add_my_library`, cabang `USE_FRIDA`: `target_compile_definitions(
+${LIB_NAME} PRIVATE USE_FRIDA)` tepat setelah `add_library` — define kini menempel
+PER TARGET (terlihat di `COMPILE_DEFINITIONS` target, diverifikasi pola yang sama:
+`Tool` dan `Tool_fix_input` kini `USE_FRIDA` di properti target), bukan hanya
+directory-scope via `add_definitions()` yang rapuh terhadap urutan/penyusunan ulang.
+Duplikat `-DUSE_FRIDA` (directory + target) tidak berbahaya (nilai sama). Cabang
+`else()` (tanpa Frida) TIDAK disentuh.
+Perbaikan yang WAJIB dilakukan di luar kode (oleh koordinator/user): rebuild dari head
+sekarang via CI + inject ulang `libTool.so` yang SEGAR ke game — JANGAN pakai lagi
+`.so` lama yang sudah di-push ke HP. Screenshot HP berikutnya HARUS menunjukkan
+`"Capstone: OK (via Frida)"` + mnemonik asli (`stp`/`mov`/`ldr`, bukan `.word`).
+
+### 17.3 Verifikasi host (VM, tanpa emulator/KVM/NDK)
+
+- `Menu/ImGui.cpp`: `g++ -fsyntax-only -std=c++20 -fpermissive` (stub EGL minimal di
+  `/tmp/egl_stub`, BUKAN di repo) — LOLOS kecuali 4 error artefak host yang sudah
+  dikenal dan TIDAK disentuh: `glViewport`/`glClearColor`/`glClear`/
+  `GL_COLOR_BUFFER_BIT` tidak dideklarasikan (stub `GLES3/gl3.h` minimal, baris
+  221-223 blok `glClear` lama). TIDAK ADA error di `DemoMode.h`, `Demo::IsDemoMode`,
+  `needClear`, atau blok `AnimatedBg::Draw` yang diedit. Tanpa stub EGL, errornya
+  hanya `EGL/egl.h: No such file` (artefak yang sama seperti `Main.cpp`).
+- `CMakeLists.txt`: pola fungsi hasil edit diuji verbatim (proyek minimal CMake
+  3.28): kedua target kompilasi dengan `-DUSE_FRIDA`, `COMPILE_DEFINITIONS` target
+  kini `USE_FRIDA` (sebelum hardening: `NOTFOUND` di properti target meski flag
+  kompilasi sudah benar — itulah kerapuhan yang diperbaiki).
+- `tests-host/build.sh animatedbg disassembler`: LOLOS semua — `test_animatedbg`
+  5/5 (`preset-matrix`, `extreme-config`, `extreme-rects`, `border-color`, `soak`),
+  `test_disassembler` 23 checks, 0 failures (ASan+UBSan, tanpa laporan sanitizer).
+  File yang diedit workstream ini: `Menu/ImGui.cpp` (include + gate bg),
+  `CMakeLists.txt` (satu baris `target_compile_definitions` + komentar).
+  TIDAK disentuh: `Menu/Theme.cpp`, `Tool/Esp.cpp`, `Tool/Chams.cpp`, file Java,
+  `.github/workflows/android.yml`, `Tool/Disassembler.cpp/.h` (tidak perlu diubah).
+
+Yang tetap butuh HP (jujur): (1) Capstone `OK (via Frida)` + mnemonik asli di tab
+Opcode HP setelah inject `.so` segar — bukti final HANYA dari screenshot HP
+berikutnya / log CI; (2) game terlihat di luar jendela menu di mode inject (tidak
+ada lagi layar Plexus full-screen) — hanya bisa dilihat di screenshot HP; (3)
+mode demo APK tetap full-screen animated background seperti sekarang; (4) animasi
+background di dalam jendela menu (follow-up §17.1) belum dibuat.

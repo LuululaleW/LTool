@@ -6,7 +6,10 @@
 
 #pragma once
 
-#include <stdio.h>
+#include <climits>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <string>
 #include <unistd.h>
 #include <sys/mman.h>

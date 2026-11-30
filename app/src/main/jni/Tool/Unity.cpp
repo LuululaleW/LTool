@@ -51,6 +51,13 @@ int get_touchCount()
         // {
         io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
         // }
+        // HARNESS (30 Nov, fix round 2): invoke_static_method returns a
+        // zero-initialised touch when GetTouch is missing — and phase 0
+        // IS Began, so a missing method faked a mouse-down at (0, H) on
+        // every frame while count > 0. Only read the touch when the
+        // method actually resolved.
+        if (!Input->getMethod("GetTouch"))
+            return count;
         auto touch = Input->invoke_static_method<UnityEngine_Touch>("GetTouch", 0);
         float x = touch.m_Position.x;
         float y = io.DisplaySize.y - touch.m_Position.y;

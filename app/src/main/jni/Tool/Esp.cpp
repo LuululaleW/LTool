@@ -146,13 +146,24 @@ void LoadConfig()
         fresh.rainbowSpeed = std::clamp(fresh.rainbowSpeed, 0.5f, 3.0f);
         // BUG 6: angka NaN/inf di JSON (file diedit tangan) membuat rect
         // ESP NaN. Kembalikan ke default bila tidak finite.
-        auto finiteOr = [](float v, float fb) { return std::isfinite(v) ? v : fb; };
-        fresh.maxDistance = finiteOr(fresh.maxDistance, 150.0f);
-        fresh.fovRadius = finiteOr(fresh.fovRadius, 210.0f);
-        fresh.boxHeightRatio = finiteOr(fresh.boxHeightRatio, 0.78f);
-        fresh.boxWidthRatio = finiteOr(fresh.boxWidthRatio, 0.72f);
-        fresh.headOffset = finiteOr(fresh.headOffset, 1.8f);
-        fresh.feetOffset = finiteOr(fresh.feetOffset, 0.05f);
+        // HARNESS (30 Nov, fix round 2): finite saja tidak cukup — nilai
+        // ter-parse tapi ekstrem (maxDistance 1e30, fovRadius -5,
+        // boxHeightRatio 1e30, headOffset 1e30) lolos ke Draw dan meracuni
+        // rect/teks (UBSan float-cast-overflow di ImFont::RenderText,
+        // tests-host/test_rainbow). Clamp ke rentang yang masih masuk
+        // akal (slider UI x10 sebagai batas atas); di luar itu pakai
+        // default. std::clamp(NaN) mengembalikan NaN, jadi finite dulu.
+        auto finiteClamp = [](float v, float lo, float hi, float fb) {
+            if (!std::isfinite(v))
+                return fb;
+            return std::clamp(v, lo, hi);
+        };
+        fresh.maxDistance = finiteClamp(fresh.maxDistance, 10.0f, 10000.0f, 150.0f);
+        fresh.fovRadius = finiteClamp(fresh.fovRadius, 10.0f, 5000.0f, 210.0f);
+        fresh.boxHeightRatio = finiteClamp(fresh.boxHeightRatio, 0.1f, 5.0f, 0.78f);
+        fresh.boxWidthRatio = finiteClamp(fresh.boxWidthRatio, 0.1f, 5.0f, 0.72f);
+        fresh.headOffset = finiteClamp(fresh.headOffset, -5.0f, 10.0f, 1.8f);
+        fresh.feetOffset = finiteClamp(fresh.feetOffset, -5.0f, 5.0f, 0.05f);
         // Chams rainbow (BUG 6): tidak ada file config sendiri, jadi ikut
         // esp_config.json. Chams::SetRainbow hanya mengubah statis.
         {
@@ -162,6 +173,21 @@ void LoadConfig()
                 chamsSpeed = 1.5f;
             Chams::SetRainbow(chamsRainbow, std::clamp(chamsSpeed, 0.5f, 3.0f));
         }
+        // Chams (E1, SWEEP §2): mode + 2 warna + nama shader dulu TIDAK
+        // PERNAH tersimpan — SaveConfig hanya menulis chamsRainbow,
+        // jadi mode 6 / warna custom / shader lain hilang saat restart
+        // (mode kembali 0 = Off). Kini ikut esp_config.json, dengan
+        // clamp/validasi yang sama seperti key lain: SetMode clamp
+        // 0..7, Vec4FromJson clamp [0,1] + finite, SetShaderName
+        // menolak string kosong.
+        Chams::SetMode(JsonOr<int>(j, "chamsMode", Chams::GetMode()));
+        if (j.contains("chamsInWallColor"))
+            Chams::GetInWallColor() =
+                Vec4FromJson(j["chamsInWallColor"], ImVec4(1.0f, 0.22f, 0.25f, 1.0f));
+        if (j.contains("chamsVisibleColor"))
+            Chams::GetVisibleColor() =
+                Vec4FromJson(j["chamsVisibleColor"], ImVec4(0.25f, 1.0f, 0.45f, 1.0f));
+        Chams::SetShaderName(JsonOr<std::string>(j, "chamsShader", Chams::GetShaderName()));
         fresh.targetClass = JsonOr<std::string>(j, "targetClass", fresh.targetClass);
         fresh.healthGetter = JsonOr<std::string>(j, "healthGetter", fresh.healthGetter);
         fresh.maxHealthGetter = JsonOr<std::string>(j, "maxHealthGetter", fresh.maxHealthGetter);
@@ -204,6 +230,12 @@ void SaveConfig()
         j["rainbowSpeed"] = g_config.rainbowSpeed;
         j["chamsRainbow"] = Chams::IsRainbow();
         j["chamsRainbowSpeed"] = Chams::GetRainbowSpeed();
+        // E1: bagian Chams ikut tersimpan — "Save ESP config" dulu
+        // menyesatkan karena mode/warna/shader Chams tidak tertulis.
+        j["chamsMode"] = Chams::GetMode();
+        j["chamsInWallColor"] = Vec4ToJson(Chams::GetInWallColor());
+        j["chamsVisibleColor"] = Vec4ToJson(Chams::GetVisibleColor());
+        j["chamsShader"] = Chams::GetShaderName();
         j["targetClass"] = g_config.targetClass;
         j["healthGetter"] = g_config.healthGetter;
         j["maxHealthGetter"] = g_config.maxHealthGetter;
@@ -227,11 +259,27 @@ bool IsRainbowMode(const Config &cfg) { return cfg.colorMode == "rainbow"; }
 
 ImVec4 RainbowColor(float timeSeconds, float speed)
 {
+    // HARNESS (30 Nov, fix round 2): a non-finite time/speed (or a
+    // time*speed product that overflows to inf) made hue NaN, and NaN hue
+    // into real ImGui::ColorConvertHSVtoRGB is UB — imgui.cpp does
+    // `int i = (int)h` on the NaN (UBSan float-cast-overflow, proven by
+    // tests-host/test_rainbow). Sanitise first; a garbage input yields hue
+    // 0 instead of UB. S/V values below are the palette workstream's
+    // (REDESIGN §14) — do not change them here.
+    if (!std::isfinite(timeSeconds))
+        timeSeconds = 0.0f;
+    if (!std::isfinite(speed))
+        speed = 1.5f;
     float hue = std::fmod(timeSeconds * speed, 360.0f);
-    if (hue < 0.0f)
-        hue += 360.0f;
+    if (!std::isfinite(hue) || hue < 0.0f)
+        hue = 0.0f;
+    if (hue >= 360.0f)
+        hue = 359.999f;
     float r = 0.0f, g = 0.0f, b = 0.0f;
-    ImGui::ColorConvertHSVtoRGB(hue / 360.0f, 1.0f, 1.0f, r, g, b);
+    // Fix round 2 (REDESIGN §14): was S=1.0, V=1.0 — full-neon spectrum
+    // cycling on the overlay. S=0.72, V=0.92 keeps every hue readable
+    // against game footage without the eye-searing pure colours.
+    ImGui::ColorConvertHSVtoRGB(hue / 360.0f, 0.72f, 0.92f, r, g, b);
     return ImVec4(r, g, b, 1.0f);
 }
 
@@ -295,6 +343,22 @@ Resolved &GetResolved()
             LOGE("Esp: WorldToScreenPoint(Vector3) not found");
     }
     return r;
+}
+
+// E16 (SWEEP §2): umpan balik tombol "retry resolve" — percobaan ke
+// berapa / apakah kamera sudah ketemu. Memanggil GetResolved() di sini
+// aman: retry-nya sendiri sudah di-gate (>= 5 detik, maks 5x).
+std::string ResolveStatusText()
+{
+    auto &r = GetResolved();
+    if (r.cameraClass && r.w2s)
+        return "Kamera + WorldToScreenPoint ditemukan.";
+    if (r.retryCount >= 5)
+        return "Resolve gagal setelah 5 percobaan — kamera belum siap / class belum ada.";
+    char buf[160];
+    snprintf(buf, sizeof(buf),
+             "Belum ketemu (percobaan %d/5, coba lagi otomatis tiap >=5 detik).", r.retryCount);
+    return buf;
 }
 
 Il2CppObject *GetCamera()
@@ -434,9 +498,15 @@ std::vector<Entity> Collect()
             return out;
         camPos = camTransform->invoke_method<Vec3>("get_position");
     }
+    // HARNESS (30 Nov, fix round 2): posisi game yang non-finite (NaN/inf
+    // dari transform yang belum di-init / rusak) lolos semua perbandingan
+    // di bawah (NaN <= x selalu false) dan meracuni rect/teks ESP sampai
+    // ke UBSan di ImFont::RenderText. Buang entity-nya di sini.
+    if (!std::isfinite(camPos.x) || !std::isfinite(camPos.y) || !std::isfinite(camPos.z))
+        return out;
 
     const ImVec2 display = ImGui::GetIO().DisplaySize;
-    if (display.x <= 0 || display.y <= 0)
+    if (!(display.x > 0) || !(display.y > 0) || !std::isfinite(display.x) || !std::isfinite(display.y))
         return out;
 
     RefreshTargetsIfNeeded(cfg);
@@ -455,6 +525,8 @@ std::vector<Entity> Collect()
         Vec3 root = transform->invoke_method<Vec3>("get_position");
         if (root.x == 0.0f && root.y == 0.0f && root.z == 0.0f)
             continue; // posisi belum di-init / objek dummy
+        if (!std::isfinite(root.x) || !std::isfinite(root.y) || !std::isfinite(root.z))
+            continue; // posisi non-finite (lihat guard camPos di atas)
 
         Vec3 feetW{root.x, root.y - cfg.feetOffset, root.z};
         Vec3 headW{root.x, root.y + cfg.headOffset, root.z};
@@ -464,6 +536,9 @@ std::vector<Entity> Collect()
         // z = kedalaman di depan kamera; di belakang kamera -> buang.
         if (sHead.z <= 0.1f || sFeet.z <= 0.1f)
             continue;
+        if (!std::isfinite(sHead.x) || !std::isfinite(sHead.y) || !std::isfinite(sHead.z) ||
+            !std::isfinite(sFeet.x) || !std::isfinite(sFeet.y) || !std::isfinite(sFeet.z))
+            continue; // proyeksi non-finite — perbandingan z di atas tidak menangkap NaN
 
         Entity e;
         e.obj = obj;
@@ -471,7 +546,7 @@ std::vector<Entity> Collect()
         e.head = ImVec2(sHead.x, display.y - sHead.y);
         e.feet = ImVec2(sFeet.x, display.y - sFeet.y);
         e.worldDistance = Vec3Distance(root, camPos);
-        if (e.worldDistance > cfg.maxDistance)
+        if (!std::isfinite(e.worldDistance) || e.worldDistance > cfg.maxDistance)
             continue;
         // Tinggi layar minimal 5px supaya tidak menggambar titik.
         if (std::fabs(e.feet.y - e.head.y) < 5.0f)
@@ -510,12 +585,38 @@ void DrawBoneLine(ImDrawList *draw, ImVec2 a, ImVec2 b, ImU32 color, float thick
     draw->AddLine(a, b, color, thickness);
 }
 
+// HARNESS (30 Nov, fix round 2): ColorConvertFloat4ToU32 on a NaN
+// component is UB (IM_F32_TO_INT8_SAT does (int)(NaN*255) —
+// float-cast-overflow). Colours are sanitised on load, but Draw must not
+// trust them — a caller can mutate GetConfig() directly.
+ImVec4 FiniteVec4(const ImVec4 &v, const ImVec4 &fb)
+{
+    auto comp = [&fb](float x, float f) {
+        return std::isfinite(x) ? std::clamp(x, 0.0f, 1.0f) : f;
+    };
+    return ImVec4(comp(v.x, fb.x), comp(v.y, fb.y), comp(v.z, fb.z), comp(v.w, fb.w));
+}
+
+// HARNESS: like FiniteVec4 for a scalar config value — finite first
+// (std::clamp(NaN) returns NaN), then clamp to the sane range.
+float FiniteClamp(float v, float lo, float hi, float fb)
+{
+    if (!std::isfinite(v))
+        return fb;
+    return std::clamp(v, lo, hi);
+}
+
 } // namespace
 
 void DrawEstimatedSkeleton(ImDrawList *draw, ImVec2 rectTop, ImVec2 rectBottom, ImU32 color,
                            float distance)
 {
     if (!draw)
+        return;
+    // HARNESS: a non-finite rect (hostile entity coords) would plant NaN
+    // vertices through every bone line below.
+    if (!std::isfinite(rectTop.x) || !std::isfinite(rectTop.y) || !std::isfinite(rectBottom.x) ||
+        !std::isfinite(rectBottom.y))
         return;
     // Proporsi dari SkeletonESP::BuildFromBox (referensi ESP PROJECT).
     // INI ESTIMASI: posisi tulang dihitung dari kotak, bukan dari
@@ -541,7 +642,7 @@ void DrawEstimatedSkeleton(ImDrawList *draw, ImVec2 rectTop, ImVec2 rectBottom, 
     const ImVec2 rKnee = P(0.20f, 0.77f);
     const ImVec2 rFoot = P(0.22f, 0.98f);
 
-    const float thickness = std::clamp(200.0f / std::max(distance, 1.0f), 0.8f, 3.0f);
+    const float thickness = std::clamp(200.0f / std::max(std::isfinite(distance) ? distance : 1.0f, 1.0f), 0.8f, 3.0f);
     const ImVec2 links[][2] = {{head, neck},   {neck, chest}, {chest, hip},
                                {chest, lShoulder}, {lShoulder, lElbow}, {lElbow, lHand},
                                {chest, rShoulder}, {rShoulder, rElbow}, {rElbow, rHand},
@@ -562,10 +663,15 @@ void Draw(const std::vector<Entity> &entities)
     if (!draw)
         return;
     const ImVec2 display = ImGui::GetIO().DisplaySize;
+    if (!(display.x > 0) || !(display.y > 0) || !std::isfinite(display.x) || !std::isfinite(display.y))
+        return;
 
-    const ImU32 lineCol = ImGui::ColorConvertFloat4ToU32(cfg.lineColor);
-    const ImU32 boxCol = ImGui::ColorConvertFloat4ToU32(cfg.boxColor);
-    const ImU32 skelCol = ImGui::ColorConvertFloat4ToU32(cfg.skeletonColor);
+    // HARNESS: sanitize colours before ColorConvertFloat4ToU32 (NaN
+    // component = UB, see FiniteVec4) and clamp the FOV radius — a
+    // corrupt config value (1e30) used to flow straight into AddCircle.
+    const ImU32 lineCol = ImGui::ColorConvertFloat4ToU32(FiniteVec4(cfg.lineColor, ImVec4(0, 1, 0.3f, 1)));
+    const ImU32 boxCol = ImGui::ColorConvertFloat4ToU32(FiniteVec4(cfg.boxColor, ImVec4(0, 1, 0.3f, 1)));
+    const ImU32 skelCol = ImGui::ColorConvertFloat4ToU32(FiniteVec4(cfg.skeletonColor, ImVec4(0, 0.86f, 1, 1)));
     // Rainbow mode (REDESIGN §9.6): one spectrum color for the whole
     // entity — box, snap line and skeleton all follow the same hue so
     // an entity reads as a single rainbow object. Health bar keeps
@@ -580,7 +686,7 @@ void Draw(const std::vector<Entity> &entities)
     if (cfg.showFov)
     {
         const ImVec2 center(display.x * 0.5f, display.y * 0.5f);
-        draw->AddCircle(center, cfg.fovRadius, useLineCol, 64, 1.5f);
+        draw->AddCircle(center, FiniteClamp(cfg.fovRadius, 10.0f, 5000.0f, 210.0f), useLineCol, 64, 1.5f);
     }
     const ImU32 black = IM_COL32(0, 0, 0, 255);
     const ImVec2 screenTopCenter(display.x * 0.5f, 0.0f);
@@ -589,6 +695,14 @@ void Draw(const std::vector<Entity> &entities)
     {
         if (!e.valid)
             continue;
+        // HARNESS: Collect() filters non-finite entities, but Draw() is
+        // also called with hand-built vectors (demo / tests) — a NaN
+        // coordinate or distance used to flow into AddText/AddRect and
+        // trip UBSan float-cast-overflow inside real ImGui (RenderText).
+        // std::min/max and the comparisons below do NOT catch NaN.
+        if (!std::isfinite(e.head.x) || !std::isfinite(e.head.y) || !std::isfinite(e.feet.x) ||
+            !std::isfinite(e.feet.y) || !std::isfinite(e.worldDistance))
+            continue;
 
         const float rawTopY = std::min(e.head.y, e.feet.y);
         const float bottomY = std::max(e.head.y, e.feet.y);
@@ -596,9 +710,9 @@ void Draw(const std::vector<Entity> &entities)
         if (rawHeight < 10.0f || rawHeight > display.y * 1.5f)
             continue;
 
-        const float height = rawHeight * cfg.boxHeightRatio;
+        const float height = rawHeight * FiniteClamp(cfg.boxHeightRatio, 0.1f, 5.0f, 0.78f);
         const float topY = bottomY - height;
-        const float width = height * cfg.boxWidthRatio;
+        const float width = height * FiniteClamp(cfg.boxWidthRatio, 0.1f, 5.0f, 0.72f);
         const float centerX = (e.head.x + e.feet.x) * 0.5f;
         const ImVec2 rectTop(centerX - width * 0.5f, topY);
         const ImVec2 rectBottom(centerX + width * 0.5f, bottomY);
@@ -637,7 +751,7 @@ void Draw(const std::vector<Entity> &entities)
                 snprintf(buf, sizeof(buf), "[%.1fM]", e.worldDistance);
                 label += buf;
             }
-            const float textScale = std::clamp(1.0f - (e.worldDistance / 1000.0f), 0.6f, 1.0f);
+            const float textScale = FiniteClamp(1.0f - (e.worldDistance / 1000.0f), 0.6f, 1.0f, 1.0f);
             const ImVec2 textSize = ImGui::CalcTextSize(label.c_str());
             const ImVec2 textPos(centerX - textSize.x * 0.5f * textScale, topY - 18.0f * textScale);
             draw->AddText(nullptr, 14.0f * textScale, ImVec2(textPos.x + 1, textPos.y + 1),
@@ -648,16 +762,20 @@ void Draw(const std::vector<Entity> &entities)
 
         if (cfg.healthBar && e.hpRatio >= 0.0f)
         {
+            // HARNESS: hpRatio comes from game getters via Collect()
+            // (clamped there) but Draw() also takes hand-built entities —
+            // clamp here so a ratio > 1 can never draw past the bar rect.
+            const float hp = FiniteClamp(e.hpRatio, 0.0f, 1.0f, 0.0f);
             const float barW = width;
             const float barH = 5.0f;
             const ImVec2 barMin(centerX - barW * 0.5f, bottomY + 4.0f);
             const ImVec2 barMax(centerX + barW * 0.5f, bottomY + 4.0f + barH);
             draw->AddRectFilled(barMin, barMax, IM_COL32(40, 40, 40, 200), 2.0f);
-            const ImU32 hpCol = e.hpRatio > 0.6f ? IM_COL32(100, 255, 100, 255)
-                                : e.hpRatio > 0.3f ? IM_COL32(255, 200, 0, 255)
-                                                   : IM_COL32(255, 80, 80, 255);
+            const ImU32 hpCol = hp > 0.6f ? IM_COL32(100, 255, 100, 255)
+                                : hp > 0.3f ? IM_COL32(255, 200, 0, 255)
+                                            : IM_COL32(255, 80, 80, 255);
             draw->AddRectFilled(ImVec2(barMin.x + 1, barMin.y + 1),
-                                ImVec2(barMin.x + 1 + (barW - 2) * e.hpRatio, barMax.y - 1), hpCol, 2.0f);
+                                ImVec2(barMin.x + 1 + (barW - 2) * hp, barMax.y - 1), hpCol, 2.0f);
         }
     }
 }
@@ -677,7 +795,12 @@ void TextFieldButton(const char *label, std::string &value)
     btn += label;
     if (ImGui::Button(btn.c_str()))
     {
-        Keyboard::Open(value.c_str(), [&value](const std::string &text) { value = text; });
+        // E2: autosave — callback keyboard berjalan di luar DrawSettings,
+        // jadi simpan langsung di sini (bukan lewat flag changed).
+        Keyboard::Open(value.c_str(), [&value](const std::string &text) {
+            value = text;
+            SaveConfig();
+        });
     }
 }
 
@@ -686,32 +809,42 @@ void TextFieldButton(const char *label, std::string &value)
 void DrawSettings()
 {
     Config &cfg = GetConfig();
+    // E2: autosave — tiap perubahan di panel ini langsung disimpan
+    // (seperti demo), jadi tidak ada lagi pengaturan yang hilang karena
+    // lupa tekan Save. Text field keyboard menyimpan lewat callback-nya
+    // sendiri (TextFieldButton); sisanya dikumpulkan di flag ini.
+    bool changed = false;
 
     ImGui::Text("ESP — generic (Unity/IL2CPP)");
     ImGui::TextWrapped("Target kosong = semua GameObject. Isi Target Class "
                        "untuk musuh saja (mis. DProject.ZombieBase). "
                        "Skeleton di sini ESTIMASI dari kotak, bukan tulang asli.");
+    ImGui::TextDisabled("ESP default MATI — isi Target Class dulu, lalu aktifkan "
+                        "\"Enable ESP\", supaya tidak menggambar semua objek.");
+    ImGui::TextDisabled("Pengaturan tersimpan otomatis tiap ada perubahan (autosave).");
     ImGui::Separator();
 
-    ImGui::Checkbox("Enable ESP", &cfg.enabled);
-    ImGui::Checkbox("Box", &cfg.box);
-    ImGui::Checkbox("Skeleton (estimated)", &cfg.skeleton);
-    ImGui::Checkbox("Health bar", &cfg.healthBar);
-    ImGui::Checkbox("Snap lines (top)", &cfg.snapLines);
-    ImGui::Checkbox("Show name", &cfg.showName);
-    ImGui::Checkbox("Show distance", &cfg.showDistance);
-    ImGui::Checkbox("Show FOV circle", &cfg.showFov);
+    changed |= ImGui::Checkbox("Enable ESP", &cfg.enabled);
+    changed |= ImGui::Checkbox("Box", &cfg.box);
+    changed |= ImGui::Checkbox("Skeleton (estimated)", &cfg.skeleton);
+    changed |= ImGui::Checkbox("Health bar", &cfg.healthBar);
+    changed |= ImGui::Checkbox("Snap lines (top)", &cfg.snapLines);
+    changed |= ImGui::Checkbox("Show name", &cfg.showName);
+    changed |= ImGui::Checkbox("Show distance", &cfg.showDistance);
+    changed |= ImGui::Checkbox("Show FOV circle", &cfg.showFov);
     ImGui::Separator();
 
-    ImGui::SliderFloat("Max distance (m)", &cfg.maxDistance, 10.0f, 1000.0f, "%.0f");
-    ImGui::SliderFloat("FOV radius (px)", &cfg.fovRadius, 50.0f, 800.0f, "%.0f");
-    ImGui::SliderFloat("Head offset (m)", &cfg.headOffset, 0.0f, 3.0f, "%.2f");
-    ImGui::SliderFloat("Feet offset (m)", &cfg.feetOffset, -0.5f, 0.5f, "%.2f");
-    ImGui::SliderFloat("Box height ratio", &cfg.boxHeightRatio, 0.3f, 1.2f, "%.2f");
-    ImGui::SliderFloat("Box width ratio", &cfg.boxWidthRatio, 0.3f, 1.5f, "%.2f");
+    // E15: rentang slider = rentang clamp LoadConfig. Dulu slider lebih
+    // sempit (mis. Max distance 10–1000 vs clamp 10–10000), jadi nilai
+    // config yang sah akan ter-clamp diam-diam begitu slider disentuh.
+    changed |= ImGui::SliderFloat("Max distance (m)", &cfg.maxDistance, 10.0f, 10000.0f, "%.0f");
+    changed |= ImGui::SliderFloat("FOV radius (px)", &cfg.fovRadius, 10.0f, 5000.0f, "%.0f");
+    changed |= ImGui::SliderFloat("Head offset (m)", &cfg.headOffset, -5.0f, 10.0f, "%.2f");
+    changed |= ImGui::SliderFloat("Feet offset (m)", &cfg.feetOffset, -5.0f, 5.0f, "%.2f");
+    changed |= ImGui::SliderFloat("Box height ratio", &cfg.boxHeightRatio, 0.1f, 5.0f, "%.2f");
+    changed |= ImGui::SliderFloat("Box width ratio", &cfg.boxWidthRatio, 0.1f, 5.0f, "%.2f");
     ImGui::Separator();
 
-    ImGui::Separator();
     ImGui::Text("ESP colors");
     {
         const char *modes[] = {"Fixed colors", "Rainbow (spectrum)"};
@@ -719,7 +852,7 @@ void DrawSettings()
         if (ImGui::Combo("Color mode", &mode, modes, 2))
         {
             cfg.colorMode = mode == 1 ? "rainbow" : "fixed";
-            SaveConfig();
+            changed = true;
         }
     }
     if (IsRainbowMode(cfg))
@@ -727,7 +860,7 @@ void DrawSettings()
         if (ImGui::SliderFloat("Rainbow speed", &cfg.rainbowSpeed, 0.5f, 3.0f, "%.1fx"))
         {
             cfg.rainbowSpeed = std::clamp(cfg.rainbowSpeed, 0.5f, 3.0f);
-            SaveConfig();
+            changed = true;
         }
         // Live preview swatch: the color an entity has right now.
         ImVec4 preview = RainbowColor((float)ImGui::GetTime(), cfg.rainbowSpeed);
@@ -738,25 +871,51 @@ void DrawSettings()
     }
     else
     {
-        ImGui::ColorEdit4("Box color", (float *)&cfg.boxColor);
-        ImGui::ColorEdit4("Line color", (float *)&cfg.lineColor);
-        ImGui::ColorEdit4("Skeleton color", (float *)&cfg.skeletonColor);
+        changed |= ImGui::ColorEdit4("Box color", (float *)&cfg.boxColor);
+        // E14: "Line color" dulu ambigu — warna ini juga dipakai
+        // lingkaran FOV (Draw: AddCircle pakai useLineCol). Label baru
+        // menyebut keduanya; tidak dipisah jadi dua warna karena satu
+        // warna untuk garis + FOV adalah perilaku yang sudah ada.
+        changed |= ImGui::ColorEdit4("Line / FOV color", (float *)&cfg.lineColor);
+        changed |= ImGui::ColorEdit4("Skeleton color", (float *)&cfg.skeletonColor);
     }
     ImGui::Separator();
 
     TextFieldButton("Target Class", cfg.targetClass);
     TextFieldButton("Health Getter", cfg.healthGetter);
     TextFieldButton("Max HP Getter", cfg.maxHealthGetter);
-    TextFieldButton("Update Method", cfg.updateMethod);
+    // E4: health bar diam-diam butuh KEDUA getter terisi (Collect:
+    // healthGetter DAN maxHealthGetter tidak kosong). Jelaskan di UI
+    // supaya user yang hanya mengisi satu tidak mengira bar-nya rusak.
+    ImGui::TextDisabled("Health bar hanya muncul bila Health Getter DAN Max HP Getter "
+                        "keduanya terisi.");
+    // E3: field "Update Method" dihapus dari UI — tidak ada satu pun
+    // pemakai updateMethod di luar Esp.cpp/Esp.h (hanya untuk hook di
+    // masa depan / generator). Field tetap ada di struct + tersimpan di
+    // config, supaya nilai lama tidak hilang bila nanti dipakai.
     ImGui::Separator();
 
     if (ImGui::Button("Save ESP config"))
         SaveConfig();
     ImGui::SameLine();
-    if (ImGui::Button("Reload config"))
+    // E16: "Reload config" dulu langsung membuang semua edit di memori
+    // tanpa konfirmasi. Kini klik dua kali: klik pertama mempersenjatai,
+    // klik kedua baru reload. (Dengan autosave E2, edit yang belum
+    // tersimpan praktis tidak ada lagi — konfirmasi ini pengaman bila
+    // file diedit dari luar / autosave terlewat.)
+    static bool confirmReload = false;
+    if (ImGui::Button(confirmReload ? "Yakin reload? Klik lagi" : "Reload config"))
     {
-        g_configLoaded = false;
-        GetConfig();
+        if (confirmReload)
+        {
+            confirmReload = false;
+            g_configLoaded = false;
+            GetConfig();
+        }
+        else
+        {
+            confirmReload = true;
+        }
     }
     ImGui::SameLine();
     if (ImGui::Button("Reset defaults"))
@@ -765,21 +924,50 @@ void DrawSettings()
     if (ImGui::Button("Coba lagi (retry resolve)"))
         ResetResolved();
     ImGui::TextDisabled("Retry resolve: pakai bila ESP kosong karena class Unity belum siap saat pertama dibuka.");
+    // E16: tombol retry dulu tanpa umpan balik — kini tampil percobaan
+    // ke berapa / apakah kamera sudah ketemu.
+    ImGui::TextDisabled("%s", ResolveStatusText().c_str());
+    if (confirmReload)
+        ImGui::TextDisabled("Reload membaca ulang esp_config.json dari file — edit yang belum "
+                            "tersimpan akan hilang.");
 
     ImGui::Separator();
     ImGui::Text("Chams (OpenGL, via glDrawElements hook)");
     ImGui::TextWrapped("Chams mewarnai model yang shader-nya cocok. "
                        "Default shader \"unity_SHC\" — ubah bila game memakai "
                        "shader lain. Butuh game OpenGL; tidak aktif otomatis.");
+    static bool chamsInstallFailed = false;
     if (ImGui::Button(Chams::IsInstalled() ? "Uninstall Chams" : "Install Chams"))
     {
         if (Chams::IsInstalled())
+        {
             Chams::Uninstall();
+            chamsInstallFailed = false;
+        }
         else if (!Chams::Install())
+        {
             LOGE("Esp: Chams install failed (lihat logcat)");
+            chamsInstallFailed = true;
+        }
+        else
+        {
+            chamsInstallFailed = false;
+        }
     }
     ImGui::SameLine();
     ImGui::Text("Status: %s", Chams::IsInstalled() ? "installed" : "not installed");
+    if (chamsInstallFailed)
+        ImGui::TextDisabled("Install Chams gagal — lihat logcat (simbol GL tidak ketemu / hook gagal).");
+    // E5: Install saja tidak menghasilkan apa-apa yang terlihat — mode
+    // default 0 = Off, dan UI dulu tidak mengatakannya.
+    ImGui::TextWrapped("Setelah Install, pilih mode selain 0 (Off) — mode 0 = Chams "
+                       "tidak terlihat di game walau sudah terpasang.");
+    if (!Chams::IsInstalled())
+        ImGui::TextDisabled("Kontrol Chams di bawah aktif setelah Install.");
+    // E5: kontrol mode/warna/shader di-disable saat Chams belum
+    // terpasang, supaya user tidak mengonfigurasi lama lalu melihat
+    // tidak ada perubahan di game.
+    ImGui::BeginDisabled(!Chams::IsInstalled());
     const char *chamModes[] = {"0 Off", "1 Depth", "2 Flat", "3 Wireframe", "4 Outline",
                                "5 Lines+Fill", "6 Wall+Visible", "7 Wall+Wire+Fill"};
     int mode = Chams::GetMode();
@@ -789,14 +977,17 @@ void DrawSettings()
         {
             bool selected = (i == mode);
             if (ImGui::Selectable(chamModes[i], selected))
+            {
                 Chams::SetMode(i);
+                changed = true;
+            }
             if (selected)
                 ImGui::SetItemDefaultFocus();
         }
         ImGui::EndCombo();
     }
-    ImGui::ColorEdit4("Chams in-wall color", (float *)&Chams::GetInWallColor());
-    ImGui::ColorEdit4("Chams visible color", (float *)&Chams::GetVisibleColor());
+    changed |= ImGui::ColorEdit4("Chams in-wall color", (float *)&Chams::GetInWallColor());
+    changed |= ImGui::ColorEdit4("Chams visible color", (float *)&Chams::GetVisibleColor());
     // Chams rainbow (BUG 6, 30 Nov): sebelumnya kedua warna Chams hanya
     // Fixed — tidak ada pilihan Rainbow/RGB seperti warna ESP. Bila aktif,
     // visible mengikuti hue yang berputar, in-wall hue +180° supaya mode
@@ -808,7 +999,7 @@ void DrawSettings()
         if (ImGui::Checkbox("Chams rainbow", &chamsRainbow))
         {
             Chams::SetRainbow(chamsRainbow, Chams::GetRainbowSpeed());
-            SaveConfig();
+            changed = true;
         }
     }
     if (Chams::IsRainbow())
@@ -817,7 +1008,7 @@ void DrawSettings()
         if (ImGui::SliderFloat("Chams rainbow speed", &chamsSpeed, 0.5f, 3.0f, "%.1fx"))
         {
             Chams::SetRainbow(true, chamsSpeed);
-            SaveConfig();
+            changed = true;
         }
         ImVec4 preview = RainbowColor((float)ImGui::GetTime(), Chams::GetRainbowSpeed());
         ImGui::ColorButton("##chamsRainbowPreview", preview, ImGuiColorEditFlags_NoPicker, ImVec2(48, 0));
@@ -829,9 +1020,71 @@ void DrawSettings()
         if (ImGui::Button(shaderBtn.c_str()))
         {
             Keyboard::Open(Chams::GetShaderName().c_str(),
-                           [](const std::string &text) { Chams::SetShaderName(text); });
+                           [](const std::string &text) {
+                               Chams::SetShaderName(text);
+                               SaveConfig();
+                           });
         }
     }
+    ImGui::EndDisabled();
+    // E6: daftar shader yang direkam hook glGetUniformLocation dulu
+    // tidak pernah ditampilkan — user harus menebak nama shader secara
+    // buta. Kini tampil (maks. 50 pertama, bisa dicari, ketuk nama
+    // untuk memakai shader itu). Daftar di luar blok disabled: isinya
+    // informasi, bukan kontrol yang "tidak berpengaruh" — dan memilih
+    // nama dari daftar hanya mengisi string shader (berlaku setelah
+    // Install), jadi aman diklik sebelum Install.
+    if (ImGui::CollapsingHeader("Shader yang terlihat di game"))
+    {
+        auto seen = Chams::SeenShaders();
+        if (seen.empty())
+        {
+            ImGui::TextDisabled("Belum ada shader tercatat — Install Chams dulu, lalu mainkan "
+                                "gamenya (nama uniform dicatat tiap glGetUniformLocation).");
+        }
+        else
+        {
+            std::sort(seen.begin(), seen.end());
+            static std::string shaderFilter;
+            std::string filterBtn =
+                "Cari shader: " + (shaderFilter.empty() ? std::string("(semua)") : shaderFilter);
+            if (ImGui::Button(filterBtn.c_str()))
+            {
+                Keyboard::Open(shaderFilter.c_str(),
+                               [](const std::string &text) { shaderFilter = text; });
+            }
+            if (!shaderFilter.empty())
+            {
+                ImGui::SameLine();
+                if (ImGui::Button("Hapus filter"))
+                    shaderFilter.clear();
+            }
+            int shown = 0;
+            for (const auto &name : seen)
+            {
+                if (!shaderFilter.empty() && name.find(shaderFilter) == std::string::npos)
+                    continue;
+                if (shown >= 50)
+                    break;
+                std::string label = name;
+                if (name == Chams::GetShaderName())
+                    label += " (dipakai)";
+                if (ImGui::Selectable(label.c_str()))
+                {
+                    Chams::SetShaderName(name);
+                    changed = true;
+                }
+                shown++;
+            }
+            ImGui::TextDisabled("%zu shader tercatat, menampilkan %d (maks. 50). "
+                                "Ketuk nama untuk memakai shader itu.",
+                                seen.size(), shown);
+        }
+    }
+
+    // E2: satu titik simpan untuk semua perubahan panel ini.
+    if (changed)
+        SaveConfig();
 }
 
 } // namespace Esp

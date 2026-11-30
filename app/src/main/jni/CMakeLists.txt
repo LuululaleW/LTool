@@ -71,13 +71,20 @@ set(LOCAL_SRC_FILES
         Menu/Theme.cpp
         Menu/AnimatedBg.cpp
         Menu/Icons.cpp
+        Menu/Layout.cpp
         Tool/Keyboard.cpp
         Tool/Tool.cpp
         Tool/Util.cpp
         Tool/Patcher.cpp
         Tool/PatchPresets.cpp
         Tool/Disassembler.cpp
+        Tool/Pseudocode.cpp
         Tool/ModMenuGenerator.cpp
+        Tool/AnalysisBridge.cpp
+        Tool/Inspector.cpp
+        Tool/Backups.cpp
+        Tool/ObjectScanner.cpp
+        Tool/Tracer.cpp
         Tool/LuaRunner.cpp
         Tool/AiAgent.cpp
         Tool/Esp.cpp
@@ -175,6 +182,18 @@ function(add_my_library LIB_NAME)
             Tool/Frida.cpp
         )
         add_library(${LIB_NAME} SHARED ${LOCAL_SRC_FILES})
+        # WS7 (30 Nov 2026, bug Capstone di device): USE_FRIDA juga
+        # ditempel PER TARGET, bukan hanya lewat add_definitions() di
+        # atas (directory-scope — rapuh terhadap urutan/penyusunan
+        # ulang dan tidak terlihat di COMPILE_DEFINITIONS target).
+        # Duplikat -DUSE_FRIDA (directory + target) tidak berbahaya
+        # (nilai sama). Ini HARDENING, bukan akar masalah: verifikasi
+        # host membuktikan add_definitions() yang lama SUDAH sampai ke
+        # kedua target (lihat REDESIGN §17) — akar masalahnya .so usang
+        # di HP (string "not available - hex dump only" sudah tidak
+        # ada di source saat ini). Yang wajib: rebuild CI dari head
+        # sekarang + inject ulang libTool.so yang segar.
+        target_compile_definitions(${LIB_NAME} PRIVATE USE_FRIDA)
         target_link_libraries(${LIB_NAME}
             log
             android

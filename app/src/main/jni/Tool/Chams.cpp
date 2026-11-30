@@ -30,8 +30,11 @@ namespace
 bool s_installed = false;
 int s_mode = 0; // 0 = off
 std::string s_shaderName = "unity_SHC";
-ImVec4 s_inWallColor = ImVec4(1.0f, 0.0f, 0.0f, 1.0f);  // merah (referensi)
-ImVec4 s_visibleColor = ImVec4(0.0f, 1.0f, 0.0f, 1.0f); // hijau (referensi)
+ImVec4 s_inWallColor = ImVec4(1.0f, 0.22f, 0.25f, 1.0f);  // merah lembut (referensi: merah murni 1,0,0 — menusuk mata)
+ImVec4 s_visibleColor = ImVec4(0.25f, 1.0f, 0.45f, 1.0f); // hijau lembut (referensi: hijau murni 0,1,0)
+// Fix round 2 (REDESIGN §14): pure red/green at full saturation are the
+// harshest pair on a game screen; the softened pair keeps the red =
+// behind-wall / green = visible meaning instantly readable.
 
 // Rainbow (BUG 6, 30 Nov): hue berputar untuk visible, hue + 180° untuk
 // in-wall. Speed 0.5x–3x, default 1.5x (sama seperti ESP).
@@ -65,13 +68,25 @@ GLint new_glGetUniformLocation(GLuint program, const GLchar *name)
         if (s_seenShaders.size() < kMaxSeenShaders)
             s_seenShaders.emplace(name);
     }
+    // HARNESS (30 Nov, fix round 2): Uninstall() used to null this
+    // pointer while another thread could still be inside the hook — a
+    // call through null. Guard it (see Uninstall below, which no longer
+    // nulls the old pointers, but the guard stays as defence in depth).
+    if (!old_glGetUniformLocation)
+        return -1;
     return old_glGetUniformLocation(program, name);
 }
 
 void new_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *indices)
 {
     // Pass-through cepat: chams mati, bukan segitiga, atau draw kecil.
-    if (s_mode == 0 || mode != GL_TRIANGLES || count < kMinTriangles || !old_glDrawElements)
+    // HARNESS: the old code called old_glDrawElements unconditionally
+    // even when the `!old_glDrawElements` guard above had just fired —
+    // a call through null. If there is no original to call, there is
+    // nothing to draw: return.
+    if (!old_glDrawElements)
+        return;
+    if (s_mode == 0 || mode != GL_TRIANGLES || count < kMinTriangles)
         return old_glDrawElements(mode, count, type, indices);
 
     GLboolean blend = GL_FALSE;
@@ -112,11 +127,21 @@ void new_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *ind
     float ir = ir0, ig = ig0, ib = ib0;
     if (s_rainbow)
     {
+        // HARNESS (30 Nov, fix round 2): fmod() of a non-finite product
+        // is NaN, and NaN hue into ColorConvertHSVtoRGB is UB (`int i =
+        // (int)h`, UBSan float-cast-overflow). s_rainbowSpeed is already
+        // finite-clamped by SetRainbow, but GetTime() is an external
+        // input — guard the hue itself. S/V below are the palette
+        // workstream's (REDESIGN §14) — do not change them here.
         float hue = std::fmod((float)ImGui::GetTime() * s_rainbowSpeed, 360.0f);
-        if (hue < 0.0f)
-            hue += 360.0f;
-        ImGui::ColorConvertHSVtoRGB(hue / 360.0f, 1.0f, 1.0f, vr, vg, vb);
-        ImGui::ColorConvertHSVtoRGB(std::fmod(hue + 180.0f, 360.0f) / 360.0f, 1.0f, 1.0f, ir, ig, ib);
+        if (!std::isfinite(hue) || hue < 0.0f)
+            hue = 0.0f;
+        if (hue >= 360.0f)
+            hue = 359.999f;
+        // Fix round 2 (REDESIGN §14): was S=1.0, V=1.0 (full neon);
+        // S=0.72, V=0.92 — same hue logic, muted spectrum.
+        ImGui::ColorConvertHSVtoRGB(hue / 360.0f, 0.72f, 0.92f, vr, vg, vb);
+        ImGui::ColorConvertHSVtoRGB(std::fmod(hue + 180.0f, 360.0f) / 360.0f, 0.72f, 0.92f, ir, ig, ib);
     }
 
     switch (s_mode)
@@ -280,8 +305,13 @@ void Uninstall()
         DobbyDestroy(s_glGetUniformLocationAddr);
     s_glDrawElementsAddr = nullptr;
     s_glGetUniformLocationAddr = nullptr;
-    old_glDrawElements = nullptr;
-    old_glGetUniformLocation = nullptr;
+    // HARNESS (30 Nov, fix round 2): the old code nulled
+    // old_glDrawElements / old_glGetUniformLocation here. Those pointers
+    // are the REAL GL function addresses — they stay valid after
+    // DobbyDestroy, and a thread already inside new_glDrawElements /
+    // new_glGetUniformLocation would call through null (proven by
+    // tests-host/test_chams). Keep them; a later Install() overwrites
+    // them with fresh DobbyHook results anyway.
     s_installed = false;
     LOGI("Chams uninstalled");
 }

@@ -115,8 +115,11 @@ public class AiAgentConfig {
     // Timeouts: connect 15 s, read 30 s (GET).
     // (httpPostJsonFromNative DIHAPUS 30 Nov 12:xx WIB — tidak ada lagi
     // chat custom /chat/completions dari native; opencode yang jalan.)
+    // (AUDIT-OPENCODE P1-4, 30 Nov 16:34 WIB): anthropic=true mengirim
+    // header x-api-key + anthropic-version (API models Anthropic asli
+    // menolak Authorization: Bearer); false = Bearer seperti biasa.
     @Keep
-    public static String httpGetFromNative(Context ctx, String url, String apiKey) {
+    public static String httpGetFromNative(Context ctx, String url, String apiKey, boolean anthropic) {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL(url).openConnection();
@@ -125,7 +128,12 @@ public class AiAgentConfig {
             conn.setReadTimeout(30000);
             conn.setRequestProperty("Accept", "application/json");
             if (apiKey != null && !apiKey.isEmpty()) {
-                conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                if (anthropic) {
+                    conn.setRequestProperty("x-api-key", apiKey);
+                    conn.setRequestProperty("anthropic-version", "2023-06-01");
+                } else {
+                    conn.setRequestProperty("Authorization", "Bearer " + apiKey);
+                }
             }
             return readHttpResult(conn);
         } catch (Exception e) {
