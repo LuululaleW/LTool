@@ -12,6 +12,7 @@ import android.os.Looper;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.view.Gravity;
 import android.view.Display;
 import android.graphics.Rect;
@@ -163,6 +164,58 @@ public class MainActivity extends Activity {
         if (!(ctx instanceof Activity)) return;
         Activity activity = (Activity) ctx;
         activity.runOnUiThread(() -> LuaScriptPicker.pickLuaScript(activity));
+    }
+
+    /** Show the soft keyboard for the overlay view. Called from native code
+     *  via the JNI bridge (Main.cpp, SyncKeyboardWithImGui) when ImGui
+     *  reports io.WantTextInput — i.e. an InputText in any tab (Tools,
+     *  Generator, Lua, AI Agent, Settings) became active. Without this,
+     *  tapping an InputText never opens the keyboard (uji HP 30 Nov
+     *  14:28 WIB): the view must hold focus AND the IME must be asked
+     *  explicitly, because ImGui has no Android input connection of its
+     *  own. @Keep: called only from native code, so R8 must not
+     *  strip/rename it. */
+    @Keep
+    public static void showKeyboard(Context ctx) {
+        if (!(ctx instanceof Activity)) return;
+        Activity activity = (Activity) ctx;
+        activity.runOnUiThread(() -> {
+            try {
+                View view = currentOverlayView;
+                if (view == null) return;
+                view.requestFocus();
+                view.requestFocusFromTouch();
+                InputMethodManager imm = (InputMethodManager)
+                        activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT);
+                }
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    /** Hide the soft keyboard. Called from native code via the JNI bridge
+     *  (Main.cpp, SyncKeyboardWithImGui) when no InputText is active any
+     *  more. @Keep: called only from native code, so R8 must not
+     *  strip/rename it. */
+    @Keep
+    public static void hideKeyboard(Context ctx) {
+        if (!(ctx instanceof Activity)) return;
+        Activity activity = (Activity) ctx;
+        activity.runOnUiThread(() -> {
+            try {
+                View view = currentOverlayView;
+                if (view == null) return;
+                InputMethodManager imm = (InputMethodManager)
+                        activity.getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(view.getWindowToken(), 0);
+                }
+                view.clearFocus();
+            } catch (Exception ignored) {
+            }
+        });
     }
 
     @Override

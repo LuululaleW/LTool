@@ -113,24 +113,40 @@ bool g_smoothInit = false;
 int NumDots()
 {
     // NetView.setDensity(): numDots = clamp(density * 1.2, 25, 150).
-    int n = (int)(g_config.density * 1.2f);
+    // BUG 1: density comes from tool_conf.json (never clamped on load)
+    // as well as the slider — clamp the input first so a corrupt value
+    // can never push the count (or the Hex/Matrix cell math) out of range.
+    const float d = Clamp((float)g_config.density, 0.0f, 100.0f);
+    int n = (int)(d * 1.2f);
     if (n < 25)
         n = 25;
     if (n > 150)
         n = 150;
     return n;
 }
-float SpeedMul() { return g_config.speed / 5.0f; } // NetView: speed/5, 0.2..2
-float GlowMul() { return g_config.glow / 4.0f; }   // NetView: glow/4, 0..2.5
+// BUG 1: speed/glow also come from unclamped config values — clamp the
+// multipliers so a corrupt value can never make them 0 (dead animation),
+// negative (reversed time) or huge (hue/alpha arithmetic blow-up).
+float SpeedMul() { return Clamp(g_config.speed / 5.0f, 0.2f, 2.5f); } // NetView: speed/5, 0.2..2
+float GlowMul() { return Clamp(g_config.glow / 4.0f, 0.0f, 2.5f); }   // NetView: glow/4, 0..2.5
 
 // NetView.getSpinColor(): hue from the angle around the centre + time,
 // S=0.85, V=1. The hue rotates smoothly because `time` is continuous.
 ImVec4 SpinColor(float x, float y, float cx, float cy, float time)
 {
+    if (!std::isfinite(time))
+        time = 0.0f;
     float angle = std::atan2(y - cy, x - cx) * 180.0f / kPi;
     if (angle < 0.0f)
         angle += 360.0f;
+    // BUG 1: fmod() of a non-finite / huge value is NaN, and NaN hue
+    // into ColorConvertHSVtoRGB produces NaN colour components that
+    // flow into draw-list vertices. Clamp the hue into [0,1).
     float hue = std::fmod(angle + time * 50.0f * SpeedMul(), 360.0f) / 360.0f;
+    if (!std::isfinite(hue) || hue < 0.0f)
+        hue = 0.0f;
+    if (hue >= 1.0f)
+        hue = 0.999f;
     float r = 0.0f, g = 0.0f, b = 0.0f;
     ImGui::ColorConvertHSVtoRGB(hue, 0.85f, 1.0f, r, g, b);
     return ImVec4(r, g, b, 1.0f);
@@ -153,6 +169,12 @@ ImVec4 ColorFor(float x, float y, float cx, float cy, float time)
 
 void SeedParticles(const ImVec2 &min, const ImVec2 &max)
 {
+    // BUG 1: never seed from a degenerate rect — RandRange(min, max)
+    // with max < min (or NaN bounds) would plant NaN positions that
+    // every later particle draw consumes.
+    const float w = max.x - min.x, h = max.y - min.y;
+    if (!(w > 0.0f) || !(h > 0.0f) || !std::isfinite(w) || !std::isfinite(h))
+        return;
     const int n = NumDots();
     g_particles.assign((size_t)n, Particle());
     for (int i = 0; i < n; i++)
@@ -187,6 +209,11 @@ void DrawAurora(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
     const float ay = cy + std::cos(time * 0.28f * SpeedMul()) * h * 0.30f;
     const ImVec4 aColor = ColorFor(ax, ay, cx, cy, time);
     const float radius = (w > h ? w : h) * 0.65f;
+    // BUG 1: degenerate rect (w/h <= 0 or non-finite) would draw a
+    // zero/NaN-radius glow. Draw() already guards, but never trust a
+    // single choke point for a per-frame draw call.
+    if (!(radius > 0.0f) || !std::isfinite(radius))
+        return;
     const float aAlpha = 25.0f * Clamp(GlowMul(), 0.2f, 1.5f) * fade;
     if (aAlpha < 0.5f)
         return;
@@ -329,27 +356,55 @@ void DrawHex(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
 {
     const float w = max.x - min.x, h = max.y - min.y;
     const float cx = min.x + w * 0.5f, cy = min.y + h * 0.5f;
+    // BUG 1 (Hexagon Sci-Fi crash audit): the old grid math divided by
+    // r / hexH with no guard and multiplied cols*rows as `int` — a
+    // degenerate rect or an extreme size could divide by zero, overflow
+    // the cell count, or spin the growth loop. Every step below is
+    // guarded: finite positive rect, r clamped to [16,90], cell count
+    // in double (no int overflow), growth loop iteration-bounded, and
+    // the drawn grid hard-capped so a pathological size can never
+    // queue an unbounded number of polylines in one frame.
+    if (!(w > 0.0f) || !(h > 0.0f) || !std::isfinite(w) || !std::isfinite(h))
+        return;
+    if (!std::isfinite(time))
+        time = 0.0f;
+    if (!std::isfinite(fade))
+        fade = 1.0f;
     // NetView: r = max(16, 52 - numDots * 0.3). Grow r if the grid would
     // exceed ~600 cells, so a tall phone screen stays cheap to draw.
     float r = 52.0f - (float)NumDots() * 0.3f;
     if (r < 16.0f)
         r = 16.0f;
-    for (;;)
+    if (r > 90.0f)
+        r = 90.0f;
+    for (int guard = 0; guard < 32; guard++)
     {
         const float hexH = std::sqrt(3.0f) * r;
-        const int cols = (int)(w / (r * 1.5f)) + 2;
-        const int rows = (int)(h / hexH) + 2;
-        if (cols * rows <= 600 || r >= 90.0f)
+        if (!(hexH > 0.0f))
+            return;
+        const double cells = ((double)w / ((double)r * 1.5) + 2.0) *
+                             ((double)h / (double)hexH + 2.0);
+        if (cells <= 600.0 || r >= 90.0f)
             break;
         r *= 1.2f;
+        if (r > 90.0f)
+            r = 90.0f;
     }
     const float hexH = std::sqrt(3.0f) * r;
-    const int cols = (int)(w / (r * 1.5f)) + 2;
-    const int rows = (int)(h / hexH) + 2;
+    if (!(hexH > 0.0f))
+        return;
+    const int cols = (int)((double)w / ((double)r * 1.5) + 2.0);
+    const int rows = (int)((double)h / (double)hexH + 2.0);
+    if (cols <= 0 || rows <= 0)
+        return;
+    // Hard cap: real phone screens need at most ~30x60 cells at r=16;
+    // anything above this is a degenerate size, draw a prefix, not all.
+    const int drawCols = cols > 256 ? 256 : cols;
+    const int drawRows = rows > 256 ? 256 : rows;
     ImVec2 hexPts[6];
-    for (int c = 0; c < cols; c++)
+    for (int c = 0; c < drawCols; c++)
     {
-        for (int rw = 0; rw < rows; rw++)
+        for (int rw = 0; rw < drawRows; rw++)
         {
             const float hcx = min.x + c * r * 1.5f;
             const float hcy = min.y + rw * hexH + ((c % 2 == 0) ? 0.0f : hexH * 0.5f);
@@ -385,11 +440,24 @@ void DrawMatrix(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
     static const char kChars[] = "01XZ#$%*+23456789";
     const float w = max.x - min.x, h = max.y - min.y;
     const float cx = min.x + w * 0.5f, cy = min.y + h * 0.5f;
+    if (!(w > 0.0f) || !(h > 0.0f) || !std::isfinite(w) || !std::isfinite(h))
+        return;
     const float cell = (40.0f - (float)NumDots() * 0.22f) < 16.0f
                            ? 16.0f
                            : (40.0f - (float)NumDots() * 0.22f);
-    const int cols = (w / cell) < 4.0f ? 4 : (int)(w / cell);
-    if (g_matrixCols != cols || g_colY.empty())
+    if (!(cell > 0.0f) || !std::isfinite(cell))
+        return;
+    int cols = (w / cell) < 4.0f ? 4 : (int)(w / cell);
+    // BUG 1: an extreme width could queue thousands of columns (and
+    // thousands of AddText calls) in one frame. Cap the rain width.
+    if (cols > 512)
+        cols = 512;
+    // BUG 1: index g_colY/g_colSpd only when their size REALLY equals
+    // cols. The old check (g_matrixCols != cols || empty) assumed the
+    // vectors could never be shorter than cols while non-empty — true
+    // today, but one missed clear in SeedParticles would OOB here.
+    if (g_matrixCols != cols || g_colY.empty() ||
+        (int)g_colY.size() != cols || (int)g_colSpd.size() != cols)
     {
         g_matrixCols = cols;
         g_colY.assign((size_t)cols, 0.0f);
@@ -401,6 +469,11 @@ void DrawMatrix(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
         }
     }
     ImFont *font = ImGui::GetFont();
+    // BUG 1: GetFont() is null before the first NewFrame / if the font
+    // atlas failed to build — AddText on a null font crashes. Matrix is
+    // the only style that uses the font directly.
+    if (font == nullptr)
+        return;
     const float fontSize = cell * 0.9f;
     const ImVec4 base = (g_config.colorMode == ColorMode::Custom)
                             ? g_config.customColor
@@ -612,13 +685,30 @@ void DrawLightning(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
 void ApplyPresetFx(Style style, ColorMode colorMode, BorderStyle border,
                    int speed, int density, int glow, uint32_t customColorRgb)
 {
+    // BUG 1: enum values are caller-controlled in principle — never let
+    // an out-of-range style/colorMode/border into g_config, where the
+    // Draw() switch would silently draw nothing (or the Settings combo
+    // would index its name array out of range).
+    if ((int)style < 0 || (int)style >= (int)Style::Count)
+        style = Style::Plexus;
+    if ((int)colorMode < 0 || (int)colorMode >= (int)ColorMode::Count)
+        colorMode = ColorMode::Accent;
+    if ((int)border < 0 || (int)border >= (int)BorderStyle::Count)
+        border = BorderStyle::Static;
     g_config.style = style;
     g_config.colorMode = colorMode;
     g_config.border = border;
     g_config.speed = (int)Clamp((float)speed, 1.0f, 10.0f);
     g_config.density = (int)Clamp((float)density, 0.0f, 100.0f);
     g_config.glow = (int)Clamp((float)glow, 0.0f, 10.0f);
-    g_config.customColor = Hex(customColorRgb);
+    // BUG 2: the preset's fx colour is only meaningful when the preset
+    // actually uses COLOR_CUSTOM (Hacker Matrix, Zeus Lightning). The
+    // old code overwrote g_config.customColor on EVERY preset pick, so
+    // a custom background colour the user had just chosen in Settings
+    // vanished the moment they tapped another theme — and switching
+    // back to Custom mode showed the preset accent, not their colour.
+    if (colorMode == ColorMode::Custom)
+        g_config.customColor = Hex(customColorRgb);
     Reset();
 }
 
@@ -638,14 +728,29 @@ void Draw(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
     if (!g_config.enabled || draw == nullptr)
         return;
     const float w = max.x - min.x, h = max.y - min.y;
-    if (w <= 0.0f || h <= 0.0f)
+    // BUG 1: a zero / negative / non-finite rect (first frame, rotated
+    // surface, bad DisplaySize) used to flow into SeedParticles and the
+    // per-style draws, where w/h feed divisions (Hex grid, Matrix cell).
+    if (!(w > 0.0f) || !(h > 0.0f) || !std::isfinite(w) || !std::isfinite(h))
         return;
-    if (dt < 0.0f)
+    // BUG 1: g_config is written from tool_conf.json (range-checked on
+    // load) AND from UI combos — normalise here anyway, every frame, so
+    // a corrupt value can never survive into a switch or a name array.
+    if ((int)g_config.style < 0 || (int)g_config.style >= (int)Style::Count)
+        g_config.style = Style::Plexus;
+    if ((int)g_config.colorMode < 0 || (int)g_config.colorMode >= (int)ColorMode::Count)
+        g_config.colorMode = ColorMode::Accent;
+    if ((int)g_config.border < 0 || (int)g_config.border >= (int)BorderStyle::Count)
+        g_config.border = BorderStyle::Static;
+    if (!std::isfinite(dt) || dt < 0.0f)
         dt = 0.0f;
     if (dt > 0.05f)
         dt = 0.05f; // clamp tab-away / hitch spikes
 
     const float time = (float)ImGui::GetTime();
+    // time feeds fmod() in SpinColor/BorderColor — a non-finite time
+    // would poison every hue/alpha computed from it.
+    const float safeTime = std::isfinite(time) ? time : 0.0f;
 
     // Ease the working colours toward their targets — a theme switch
     // cross-fades over ~0.3 s instead of snapping (NetView snaps).
@@ -669,7 +774,7 @@ void Draw(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
         SeedParticles(min, max);
 
     // Smooth fade-in after a (re)seed.
-    const float fade = Smooth01((time - g_fadeStart) / 0.6f);
+    const float fade = Smooth01((safeTime - g_fadeStart) / 0.6f);
 
     // Background gradient: bg top -> near-black bottom, like NetView's
     // rebuildBgColors (top = bg mixed 10% toward black, bottom 85%).
@@ -677,37 +782,40 @@ void Draw(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
                      Lerp(g_smoothBg.z, 0.0f, 0.10f), 1.0f);
     const ImVec4 bottom(Lerp(g_smoothBg.x, 0.0f, 0.85f), Lerp(g_smoothBg.y, 0.0f, 0.85f),
                         Lerp(g_smoothBg.z, 0.0f, 0.85f), 1.0f);
-    const int a = (int)(255.0f * g_config.bgAlpha / 100.0f);
+    // BUG 1: bgAlpha comes from unclamped config — clamp to the slider
+    // range [30,100] so the alpha byte can never go out of range.
+    const float bgAlphaClamped = Clamp((float)g_config.bgAlpha, 30.0f, 100.0f);
+    const int a = (int)(255.0f * bgAlphaClamped / 100.0f);
     const ImU32 topU = ToU32(ImVec4(top.x, top.y, top.z, a / 255.0f));
     const ImU32 botU = ToU32(ImVec4(bottom.x, bottom.y, bottom.z, a / 255.0f));
     draw->AddRectFilledMultiColor(min, max, topU, topU, botU, botU);
 
-    UpdateParticles(min, max, time, dt, mousePos);
+    UpdateParticles(min, max, safeTime, dt, mousePos);
 
     switch (g_config.style)
     {
     case Style::Plexus:
-        DrawAurora(draw, min, max, time, fade);
-        DrawPlexus(draw, min, max, time, fade);
+        DrawAurora(draw, min, max, safeTime, fade);
+        DrawPlexus(draw, min, max, safeTime, fade);
         break;
     case Style::Matrix:
-        DrawMatrix(draw, min, max, time, fade);
+        DrawMatrix(draw, min, max, safeTime, fade);
         break;
     case Style::Bubbles:
-        DrawAurora(draw, min, max, time, fade);
-        DrawBubbles(draw, min, max, time, fade);
+        DrawAurora(draw, min, max, safeTime, fade);
+        DrawBubbles(draw, min, max, safeTime, fade);
         break;
     case Style::Clean:
-        DrawAurora(draw, min, max, time, fade);
+        DrawAurora(draw, min, max, safeTime, fade);
         break;
     case Style::Hex:
-        DrawHex(draw, min, max, time, fade);
+        DrawHex(draw, min, max, safeTime, fade);
         break;
     case Style::Synth:
-        DrawSynth(draw, min, max, time, fade);
+        DrawSynth(draw, min, max, safeTime, fade);
         break;
     case Style::Lightning:
-        DrawLightning(draw, min, max, time, dt, fade);
+        DrawLightning(draw, min, max, safeTime, dt, fade);
         break;
     case Style::Count:
         break;
@@ -716,38 +824,66 @@ void Draw(ImDrawList *draw, const ImVec2 &min, const ImVec2 &max,
 
 ImVec4 BorderColor(float time, const ImVec4 &accent, float alpha)
 {
+    // BUG 1: non-finite time / out-of-range alpha would poison the hue
+    // (fmod) and the alpha arithmetic below — clamp both first.
+    if (!std::isfinite(time))
+        time = 0.0f;
+    if (!std::isfinite(alpha) || alpha < 0.0f)
+        alpha = 0.0f;
+    if (alpha > 1.0f)
+        alpha = 1.0f;
     // All curves are smooth sines — the border breathes / rotates, it
     // never jumps between two states (NetView's Pulse is already a sine;
     // Comet/Gradient here are smoothed approximations — see REDESIGN §10).
+    ImVec4 out(0.0f, 0.0f, 0.0f, 0.0f);
     switch (g_config.border)
     {
     case BorderStyle::RGB: {
         const float hue = std::fmod(time * 40.0f, 360.0f) / 360.0f;
         float r = 0.0f, g = 0.0f, b = 0.0f;
-        ImGui::ColorConvertHSVtoRGB(hue, 0.85f, 1.0f, r, g, b);
-        return ImVec4(r, g, b, alpha);
+        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.85f, 1.0f, r, g, b);
+        out = ImVec4(r, g, b, alpha);
+        break;
     }
     case BorderStyle::Pulse: {
         const float breathe = std::sin(time * 2.2f * SpeedMul()) * 0.5f + 0.5f;
-        return ImVec4(accent.x, accent.y, accent.z, alpha * (0.35f + 0.65f * breathe));
+        out = ImVec4(accent.x, accent.y, accent.z, alpha * (0.35f + 0.65f * breathe));
+        break;
     }
     case BorderStyle::Comet: {
         // Fast smooth pulse standing in for the travelling comet head.
         const float s = std::sin(time * 6.0f * SpeedMul()) * 0.5f + 0.5f;
-        return ImVec4(accent.x, accent.y, accent.z, alpha * (0.25f + 0.75f * s * s));
+        out = ImVec4(accent.x, accent.y, accent.z, alpha * (0.25f + 0.75f * s * s));
+        break;
     }
     case BorderStyle::Gradient: {
         // Slow hue drift standing in for the rotating sweep gradient.
         const float hue = std::fmod(time * 15.0f, 360.0f) / 360.0f;
         float r = 0.0f, g = 0.0f, b = 0.0f;
-        ImGui::ColorConvertHSVtoRGB(hue, 0.85f, 1.0f, r, g, b);
-        return ImVec4(r, g, b, alpha);
+        ImGui::ColorConvertHSVtoRGB(Clamp(hue, 0.0f, 1.0f), 0.85f, 1.0f, r, g, b);
+        out = ImVec4(r, g, b, alpha);
+        break;
     }
     case BorderStyle::None:
-        return ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        out = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+        break;
     case BorderStyle::Static:
     default:
-        return ImVec4(accent.x, accent.y, accent.z, alpha);
+        out = ImVec4(accent.x, accent.y, accent.z, alpha);
+        break;
     }
+    // BUG 3 (uji HP 30 Nov: border tidak kelihatan): the old code let
+    // Pulse dip to 0.35*alpha and Comet to 0.25*alpha — with a preset
+    // alpha of 0.20 that is 0.05..0.07, invisible even at 3px. Every
+    // style except None now keeps at least 0.35 effective alpha, so
+    // the border stays visible through the whole animation. None stays
+    // transparent by design (reference BORDER_NONE, Hacker Matrix).
+    if (g_config.border != BorderStyle::None && out.w > 0.01f && out.w < 0.35f)
+        out.w = 0.35f;
+    if (out.w < 0.0f)
+        out.w = 0.0f;
+    if (out.w > 1.0f)
+        out.w = 1.0f;
+    return out;
 }
 } // namespace AnimatedBg

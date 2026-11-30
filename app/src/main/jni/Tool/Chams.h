@@ -53,6 +53,14 @@ void SetShaderName(const std::string &name);
 ImVec4 &GetInWallColor();  // warna saat tertutup dinding (mode 6/7)
 ImVec4 &GetVisibleColor(); // warna saat terlihat langsung
 
+// Rainbow (BUG 6, 30 Nov): bila aktif, warna visible mengikuti hue yang
+// berputar dan in-wall hue + 180° supaya keduanya tetap bisa dibedakan
+// (mode 6/7). Kecepatan 0.5x–3x seperti ESP. Warna Fixed di atas disimpan
+// dan kembali saat rainbow dimatikan. Live: dibaca tiap glDrawElements.
+void SetRainbow(bool on, float speed);
+bool IsRainbow();
+float GetRainbowSpeed();
+
 // Jumlah maksimum nama shader yang dicatat (untuk dump, anti-bocor memori).
 // Daftar nama shader yang pernah terlihat (hanya pencatatan, tidak memengaruhi
 // render). Kosongkan bila tidak diperlukan.

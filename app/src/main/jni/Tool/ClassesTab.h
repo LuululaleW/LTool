@@ -98,8 +98,13 @@ struct ClassesTab
     bool traceState = false;
 
     // Split layout (Tools tab): class list on the left, class detail on the
-    // right. Only used when the window is wide enough; narrow screens fall
-    // back to the classic single-column list.
+    // right. Active when the content region is >= 480 px (BUG 5, 30 Nov:
+    // the old 700 px threshold never fired in portrait — a portrait
+    // window is only ~640 px of content on a 720 px phone screen).
+    // Ratio 42/58 below 700 px (portrait), 38/62 on wide windows.
+    // Narrower windows fall back to the classic single-column list.
+    // Toggleable from the tab header ("Split" checkbox) and the Options
+    // panel; persisted in class_tabs.json as "splitLayout".
     Il2CppClass *selectedClass = nullptr;
     std::set<std::string> favorites;
     bool splitLayout = true;

@@ -130,6 +130,54 @@ static void RestartOverlayViaJava()
                      });
 }
 
+// ---- Soft-keyboard bridge (uji HP 30 Nov 14:28 WIB) ----
+// Rantai keyboard lengkapnya tiga lapis; dua lapis Java sudah ada
+// (ImGuiInputConnection + requestFocus di wrapper), lapis ketiga ada di
+// sini: native membaca io.WantTextInput tiap frame dan meminta Java
+// membuka/menutup IME. Polanya sama seperti contoh resmi Dear ImGui
+// Android (poll WantTextInput -> show/hide soft input), hanya saja lewat
+// bridge WithMainActivity karena aplikasi ini Activity Java, bukan
+// NativeActivity. Semua no-op di mode inject (g_activityRef null, dan
+// useJava false — di sana input lewat hook libinput).
+static void ShowKeyboardViaJava()
+{
+    WithMainActivity("showKeyboard", "(Landroid/content/Context;)V",
+                     [](JNIEnv *env, jclass cls, jmethodID mid) {
+                         env->CallStaticVoidMethod(cls, mid, g_activityRef);
+                     });
+}
+
+static void HideKeyboardViaJava()
+{
+    WithMainActivity("hideKeyboard", "(Landroid/content/Context;)V",
+                     [](JNIEnv *env, jclass cls, jmethodID mid) {
+                         env->CallStaticVoidMethod(cls, mid, g_activityRef);
+                     });
+}
+
+// Dipanggil dari onDrawFrame (JNI) setelah internalDrawMenu: WantTextInput
+// baru valid sesudah widget frame ini digambar. Hanya bereaksi pada
+// transisi supaya showSoftInput tidak dipanggil tiap frame.
+static void SyncKeyboardWithImGui()
+{
+    if (!useJava)
+        return;
+    if (ImGui::GetCurrentContext() == nullptr)
+        return;
+    const bool want = ImGui::GetIO().WantTextInput;
+    static bool keyboardShown = false;
+    if (want && !keyboardShown)
+    {
+        keyboardShown = true;
+        ShowKeyboardViaJava();
+    }
+    else if (!want && keyboardShown)
+    {
+        keyboardShown = false;
+        HideKeyboardViaJava();
+    }
+}
+
 // Status terakhir OpencodeInstaller, ditulis Java via JNI
 // (NativeMethods.setOpencodeInstallStatus) dan dibaca tab AI Agent.
 // (Deklarasi di Tool/DemoMode.h — dipakai tab AI asli dan tab demo.)
@@ -485,6 +533,24 @@ void draw_thread()
     if (fullScreen)
     {
         ImGui::PopStyleVar();
+    }
+    // BUG 3 (uji HP 30 Nov 14:09 WIB: border jendela tidak kelihatan):
+    // explicit window border through the window draw list, same colour
+    // ImGui.cpp writes per frame into ImGuiCol_Border (so RGB / Pulse /
+    // Comet / Gradient animate in sync) and same 3px thickness as
+    // Theme::Apply's WindowBorderSize. Drawing it right after Begin
+    // puts it behind the content — which never reaches the window edge
+    // (WindowPadding) — and the double draw (ImGui's own border +
+    // this rect) doubles the effective opacity, so the border stays
+    // clearly visible on every theme instead of a 1px / 0.20-alpha line.
+    {
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const ImVec2 ws = ImGui::GetWindowSize();
+        if (ws.x > 0.0f && ws.y > 0.0f)
+            ImGui::GetWindowDrawList()->AddRect(
+                wp, ImVec2(wp.x + ws.x, wp.y + ws.y),
+                ImGui::GetColorU32(ImGuiCol_Border),
+                ImGui::GetStyle().WindowRounding, 0, 3.0f);
     }
 
 #ifdef __DEBUG__
@@ -1196,6 +1262,12 @@ void draw_thread()
             }
             ImGui::Separator();
             ImGui::Text("Theme");
+            // BUG 1: kPresetNames[selectedTheme] below is an unchecked
+            // index — selectedTheme comes from tool_conf.json / the
+            // combo, so clamp it here (on_init also clamps on load) and
+            // never trust the stored value.
+            if (selectedTheme < 0 || selectedTheme >= (int)Theme::Preset::Count)
+                selectedTheme = 0;
             if (ImGui::BeginCombo("Theme##Global", Theme::kPresetNames[selectedTheme]))
             {
                 for (int i = 0; i < (int)Theme::Preset::Count; i++)
@@ -1268,35 +1340,89 @@ void draw_thread()
                 }
                 if (AnimatedBg::g_config.colorMode == AnimatedBg::ColorMode::Custom)
                 {
-                    // Session-only (tanpa persist); persist opsional sebagai int 0xRRGGBB key "bgCustomColor".
                     ImVec4 cc = AnimatedBg::g_config.customColor;
                     if (ImGui::ColorEdit3("Warna custom background", (float*)&cc))
+                    {
                         AnimatedBg::g_config.customColor = cc;
+                        // BUG 2: dulu session-only — warna custom hilang
+                        // saat restart (tidak pernah disimpan) dan
+                        // tertimpa ApplyPresetFx tiap ganti tema. Simpan
+                        // sebagai int 0xRRGGBB key "bgCustomColor"
+                        // (dimuat lagi di blok bgConfigLoaded di bawah).
+                        if (!Demo::IsDemoMode())
+                        {
+                            const auto clampByte = [](float v) {
+                                const int b = (int)(v * 255.0f + 0.5f);
+                                return b < 0 ? 0 : (b > 255 ? 255 : b);
+                            };
+                            ConfigSet("bgCustomColor",
+                                      (clampByte(cc.x) << 16) |
+                                          (clampByte(cc.y) << 8) |
+                                          clampByte(cc.z));
+                        }
+                    }
                 }
 
-                // Warna aksen + BG base — hanya saat preset Custom dipilih.
-                if (selectedTheme == (int)Theme::Preset::Custom)
+                // Warna aksen + BG base — SELALU terlihat (BUG 2: dulu
+                // kontrol ini hanya muncul saat preset Custom dipilih,
+                // dan satu-satunya penjelasan adalah teks abu-abu satu
+                // baris yang TERPOTONG di layar HP — user mengira warna
+                // custom tidak bisa diubah / tidak berubah). Memilih
+                // salah satunya otomatis pindah ke preset Custom, jadi
+                // nilai yang dipilih langsung diterapkan live lewat
+                // doChangeTheme -> Theme::Apply(Preset::Custom).
                 {
+                    auto switchToCustom = []() {
+                        if (selectedTheme != (int)Theme::Preset::Custom)
+                        {
+                            selectedTheme = (int)Theme::Preset::Custom;
+                            if (!Demo::IsDemoMode()) ConfigSet("themePreset", selectedTheme);
+                        }
+                        doChangeTheme = true;
+                    };
                     int accentIdx = 0;
+                    bool accentIsPreset = false;
                     for (int i = 0; i < 10; i++)
-                        if (Theme::kAccentColorValues[i] == Theme::GetCustomAccent()) { accentIdx = i; break; }
+                        if (Theme::kAccentColorValues[i] == Theme::GetCustomAccent()) { accentIdx = i; accentIsPreset = true; break; }
                     if (ImGui::Combo("Warna aksen", &accentIdx, Theme::kAccentColorNames, 10))
                     {
                         Theme::SetCustomAccent(Theme::kAccentColorValues[accentIdx]);
                         if (!Demo::IsDemoMode()) ConfigSet("customAccent", (int)Theme::GetCustomAccent());
-                        doChangeTheme = true;
+                        switchToCustom();
+                    }
+                    // BUG 6 (30 Nov): aksen custom sebelumnya hanya 10 preset —
+                    // tambah pemilih RGB bebas supaya warna tool bisa warna apa
+                    // pun, bukan hanya Fixed preset. Live: SetCustomAccent +
+                    // doChangeTheme langsung menerapkan tema; tersimpan sebagai
+                    // "customAccent" (0xRRGGBB) seperti preset.
+                    {
+                        uint32_t acc = Theme::GetCustomAccent();
+                        ImVec4 accF(((acc >> 16) & 0xFF) / 255.0f, ((acc >> 8) & 0xFF) / 255.0f,
+                                    (acc & 0xFF) / 255.0f, 1.0f);
+                        if (ImGui::ColorEdit3("Warna aksen RGB", (float *)&accF))
+                        {
+                            uint32_t rgb = ((uint32_t)(std::clamp(accF.x, 0.0f, 1.0f) * 255.0f + 0.5f) << 16) |
+                                           ((uint32_t)(std::clamp(accF.y, 0.0f, 1.0f) * 255.0f + 0.5f) << 8) |
+                                           ((uint32_t)(std::clamp(accF.z, 0.0f, 1.0f) * 255.0f + 0.5f));
+                            Theme::SetCustomAccent(rgb);
+                            if (!Demo::IsDemoMode()) ConfigSet("customAccent", (int)Theme::GetCustomAccent());
+                            switchToCustom();
+                        }
+                    }
+                    if (!accentIsPreset)
+                    {
+                        char hex[16]{0};
+                        snprintf(hex, sizeof(hex), "#%06X", Theme::GetCustomAccent());
+                        ImGui::TextDisabled("Aksen saat ini: %s (custom RGB, bukan preset)", hex);
                     }
                     int bgBaseIdx = Theme::GetCustomBgBase();
                     if (ImGui::Combo("Background dasar", &bgBaseIdx, Theme::kBgBaseNames, 4))
                     {
                         Theme::SetCustomBgBase(bgBaseIdx);
                         if (!Demo::IsDemoMode()) ConfigSet("customBgBase", bgBaseIdx);
-                        doChangeTheme = true;
+                        switchToCustom();
                     }
-                }
-                else
-                {
-                    ImGui::TextDisabled("Warna aksen & background dasar bisa diubah setelah memilih preset Custom.");
+                    ImGui::TextWrapped("Memilih warna aksen / background dasar memakai preset Custom.");
                 }
             }
             ImGui::Separator();
@@ -1456,6 +1582,37 @@ void draw_thread()
             AnimatedBg::g_config.density = ConfigGet<int>("bgDensity", AnimatedBg::g_config.density);
             AnimatedBg::g_config.glow = ConfigGet<int>("bgGlow", AnimatedBg::g_config.glow);
             AnimatedBg::g_config.bgAlpha = ConfigGet<int>("bgAlpha", AnimatedBg::g_config.bgAlpha);
+            // BUG 1/2: nilai di atas datang dari tool_conf.json dan
+            // tidak pernah di-clamp — file korup / build lama bisa
+            // menanam nilai di luar rentang slider (speed 0, glow
+            // negatif, bgAlpha ribuan). Clamp ke rentang UI.
+            if (AnimatedBg::g_config.speed < 1)
+                AnimatedBg::g_config.speed = 1;
+            if (AnimatedBg::g_config.speed > 10)
+                AnimatedBg::g_config.speed = 10;
+            if (AnimatedBg::g_config.density < 0)
+                AnimatedBg::g_config.density = 0;
+            if (AnimatedBg::g_config.density > 100)
+                AnimatedBg::g_config.density = 100;
+            if (AnimatedBg::g_config.glow < 0)
+                AnimatedBg::g_config.glow = 0;
+            if (AnimatedBg::g_config.glow > 10)
+                AnimatedBg::g_config.glow = 10;
+            if (AnimatedBg::g_config.bgAlpha < 30)
+                AnimatedBg::g_config.bgAlpha = 30;
+            if (AnimatedBg::g_config.bgAlpha > 100)
+                AnimatedBg::g_config.bgAlpha = 100;
+            // BUG 2: warna custom background kini dipersist (Settings,
+            // key "bgCustomColor", 0xRRGGBB) — muat kembali; abaikan
+            // nilai di luar 0xRRGGBB (sentinel -1 = belum pernah diset).
+            {
+                const int rgb = ConfigGet<int>("bgCustomColor", -1);
+                if (rgb >= 0 && rgb <= 0xFFFFFF)
+                    AnimatedBg::g_config.customColor = ImVec4(
+                        ((rgb >> 16) & 0xFF) / 255.0f,
+                        ((rgb >> 8) & 0xFF) / 255.0f,
+                        (rgb & 0xFF) / 255.0f, 1.0f);
+            }
             AnimatedBg::Reset();
         }
     }
@@ -1502,7 +1659,21 @@ T ConfigGet(const char *key, T defaultValue)
     if (gConf.contains(key))
     {
         LOGD("ConfigGet %s = %s", key, gConf[key].dump().c_str());
-        return gConf[key].get<T>();
+        try
+        {
+            return gConf[key].get<T>();
+        }
+        catch (const std::exception &e)
+        {
+            // BUG 1: tool_conf.json dari build lama / korup bisa menyimpan
+            // tipe yang salah (mis. string untuk "themePreset" yang
+            // dibaca sebagai int) — get<T>() melempar, dan exception yang
+            // tak tertangkap di on_init / draw = crash saat start. Pulih
+            // ke default dan tulis ulang key-nya, jangan terminate.
+            LOGE("ConfigGet type error %s : %s", key, e.what());
+            ConfigSet(key, defaultValue);
+            return defaultValue;
+        }
     }
     else
     {
@@ -1728,9 +1899,192 @@ extern "C"
         // (ACTION_MOVE hanya memposisikan + menahan tombol dari ACTION_DOWN.)
     }
 
+    // Keyboard text bridge Java -> native (uji HP 30 Nov 14:28 WIB), mode
+    // demo/APK SAJA (useJava). Teks yang di-commit IME
+    // (ImGuiInputConnection.commitText / setComposingText) masuk lewat
+    // sini sebagai UTF-8. Guard GetCurrentContext() wajib seperti
+    // onTouchEvent (teks bisa datang sebelum setupMenu()).
+    JNIEXPORT void JNICALL Java_imgui_il2cpp_tool_NativeMethods_onTextInput(
+        JNIEnv *env, jclass clazz, jstring text)
+    {
+        (void)clazz;
+        if (ImGui::GetCurrentContext() == nullptr || !text)
+            return;
+        const char *utf8 = env->GetStringUTFChars(text, nullptr);
+        if (utf8)
+        {
+            ImGui::GetIO().AddInputCharactersUTF8(utf8);
+            env->ReleaseStringUTFChars(text, utf8);
+        }
+    }
+
+    // Android KeyEvent key codes (android/keycodes.h) — ditulis sebagai
+    // literal angka supaya tidak butuh include NDK tambahan; nilainya
+    // adalah ABI yang stabil. Pemetaan mengikuti tabel
+    // ImGui_ImplAndroid_KeyCodeToImGuiKey (imgui/backends/) untuk tombol
+    // yang relevan bagi pengeditan teks + navigasi.
+    static ImGuiKey KeyCodeToImGuiKey(int keyCode)
+    {
+        switch (keyCode)
+        {
+        case 61: return ImGuiKey_Tab;
+        case 21: return ImGuiKey_LeftArrow;
+        case 22: return ImGuiKey_RightArrow;
+        case 19: return ImGuiKey_UpArrow;
+        case 20: return ImGuiKey_DownArrow;
+        case 92: return ImGuiKey_PageUp;
+        case 93: return ImGuiKey_PageDown;
+        case 122: return ImGuiKey_Home;
+        case 123: return ImGuiKey_End;
+        case 124: return ImGuiKey_Insert;
+        case 112: return ImGuiKey_Delete;
+        case 67: return ImGuiKey_Backspace;
+        case 62: return ImGuiKey_Space;
+        case 66: return ImGuiKey_Enter;
+        case 23: return ImGuiKey_Enter; // DPAD_CENTER
+        case 111: return ImGuiKey_Escape;
+        case 75: return ImGuiKey_Apostrophe;
+        case 55: return ImGuiKey_Comma;
+        case 69: return ImGuiKey_Minus;
+        case 56: return ImGuiKey_Period;
+        case 76: return ImGuiKey_Slash;
+        case 74: return ImGuiKey_Semicolon;
+        case 70: return ImGuiKey_Equal;
+        case 71: return ImGuiKey_LeftBracket;
+        case 73: return ImGuiKey_Backslash;
+        case 72: return ImGuiKey_RightBracket;
+        case 68: return ImGuiKey_GraveAccent;
+        case 115: return ImGuiKey_CapsLock;
+        case 116: return ImGuiKey_ScrollLock;
+        case 143: return ImGuiKey_NumLock;
+        case 120: return ImGuiKey_PrintScreen;
+        case 121: return ImGuiKey_Pause;
+        case 144: return ImGuiKey_Keypad0;
+        case 145: return ImGuiKey_Keypad1;
+        case 146: return ImGuiKey_Keypad2;
+        case 147: return ImGuiKey_Keypad3;
+        case 148: return ImGuiKey_Keypad4;
+        case 149: return ImGuiKey_Keypad5;
+        case 150: return ImGuiKey_Keypad6;
+        case 151: return ImGuiKey_Keypad7;
+        case 152: return ImGuiKey_Keypad8;
+        case 153: return ImGuiKey_Keypad9;
+        case 158: return ImGuiKey_KeypadDecimal;
+        case 154: return ImGuiKey_KeypadDivide;
+        case 155: return ImGuiKey_KeypadMultiply;
+        case 156: return ImGuiKey_KeypadSubtract;
+        case 157: return ImGuiKey_KeypadAdd;
+        case 160: return ImGuiKey_KeypadEnter;
+        case 161: return ImGuiKey_KeypadEqual;
+        case 113: return ImGuiKey_LeftCtrl;
+        case 114: return ImGuiKey_RightCtrl;
+        case 59: return ImGuiKey_LeftShift;
+        case 60: return ImGuiKey_RightShift;
+        case 57: return ImGuiKey_LeftAlt;
+        case 58: return ImGuiKey_RightAlt;
+        case 117: return ImGuiKey_LeftSuper;
+        case 118: return ImGuiKey_RightSuper;
+        case 82: return ImGuiKey_Menu;
+        case 7: return ImGuiKey_0;
+        case 8: return ImGuiKey_1;
+        case 9: return ImGuiKey_2;
+        case 10: return ImGuiKey_3;
+        case 11: return ImGuiKey_4;
+        case 12: return ImGuiKey_5;
+        case 13: return ImGuiKey_6;
+        case 14: return ImGuiKey_7;
+        case 15: return ImGuiKey_8;
+        case 16: return ImGuiKey_9;
+        case 29: return ImGuiKey_A;
+        case 30: return ImGuiKey_B;
+        case 31: return ImGuiKey_C;
+        case 32: return ImGuiKey_D;
+        case 33: return ImGuiKey_E;
+        case 34: return ImGuiKey_F;
+        case 35: return ImGuiKey_G;
+        case 36: return ImGuiKey_H;
+        case 37: return ImGuiKey_I;
+        case 38: return ImGuiKey_J;
+        case 39: return ImGuiKey_K;
+        case 40: return ImGuiKey_L;
+        case 41: return ImGuiKey_M;
+        case 42: return ImGuiKey_N;
+        case 43: return ImGuiKey_O;
+        case 44: return ImGuiKey_P;
+        case 45: return ImGuiKey_Q;
+        case 46: return ImGuiKey_R;
+        case 47: return ImGuiKey_S;
+        case 48: return ImGuiKey_T;
+        case 49: return ImGuiKey_U;
+        case 50: return ImGuiKey_V;
+        case 51: return ImGuiKey_W;
+        case 52: return ImGuiKey_X;
+        case 53: return ImGuiKey_Y;
+        case 54: return ImGuiKey_Z;
+        case 131: return ImGuiKey_F1;
+        case 132: return ImGuiKey_F2;
+        case 133: return ImGuiKey_F3;
+        case 134: return ImGuiKey_F4;
+        case 135: return ImGuiKey_F5;
+        case 136: return ImGuiKey_F6;
+        case 137: return ImGuiKey_F7;
+        case 138: return ImGuiKey_F8;
+        case 139: return ImGuiKey_F9;
+        case 140: return ImGuiKey_F10;
+        case 141: return ImGuiKey_F11;
+        case 142: return ImGuiKey_F12;
+        default: return ImGuiKey_None;
+        }
+    }
+
+    // Key event bridge Java -> native (uji HP 30 Nov 14:28 WIB), mode
+    // demo/APK SAJA. `action` = KeyEvent.ACTION_DOWN (0) / ACTION_UP (1);
+    // `unicodeChar` = KeyEvent.getUnicodeChar() (0 bila tombol tidak
+    // menghasilkan karakter). Mengembalikan true bila ImGui mengonsumsi
+    // event (InputText aktif) — pemanggil Java memakai nilai ini untuk
+    // memutuskan apakah event diteruskan ke sistem. BACK (keyCode 4)
+    // TIDAK PERNAH dikonsumsi supaya sistem tetap menanganinya.
+    // Karakter dari keyboard lunak masuk lewat onTextInput; unicodeChar di
+    // sini hanya untuk keyboard hardware.
+    JNIEXPORT jboolean JNICALL Java_imgui_il2cpp_tool_NativeMethods_onKeyEvent(
+        JNIEnv *env, jclass clazz, jint keyCode, jint action, jint unicodeChar)
+    {
+        (void)env;
+        (void)clazz;
+        if (ImGui::GetCurrentContext() == nullptr)
+            return JNI_FALSE;
+        if (keyCode == 4) // KEYCODE_BACK
+            return JNI_FALSE;
+        ImGuiIO &io = ImGui::GetIO();
+        if (!io.WantTextInput)
+            return JNI_FALSE;
+        const bool down = (action == 0);
+        const ImGuiKey key = KeyCodeToImGuiKey((int)keyCode);
+        // Modifier juga mengisi agregat Mod* (seperti backend resmi:
+        // AddKeyEvent(ImGuiMod_Ctrl, ...) dari meta state).
+        if (key == ImGuiKey_LeftCtrl || key == ImGuiKey_RightCtrl)
+            io.AddKeyEvent(ImGuiKey_ModCtrl, down);
+        else if (key == ImGuiKey_LeftShift || key == ImGuiKey_RightShift)
+            io.AddKeyEvent(ImGuiKey_ModShift, down);
+        else if (key == ImGuiKey_LeftAlt || key == ImGuiKey_RightAlt)
+            io.AddKeyEvent(ImGuiKey_ModAlt, down);
+        else if (key == ImGuiKey_LeftSuper || key == ImGuiKey_RightSuper)
+            io.AddKeyEvent(ImGuiKey_ModSuper, down);
+        if (key != ImGuiKey_None)
+        {
+            io.AddKeyEvent(key, down);
+            io.SetKeyEventNativeData(key, (int)keyCode, 0);
+        }
+        if (down && unicodeChar > 0 && unicodeChar < 0x110000)
+            io.AddInputCharacter((unsigned int)unicodeChar);
+        return (key != ImGuiKey_None || unicodeChar > 0) ? JNI_TRUE : JNI_FALSE;
+    }
+
     JNIEXPORT void JNICALL Java_imgui_il2cpp_tool_NativeMethods_onDrawFrame(JNIEnv *env, jclass clazz)
     {
         internalDrawMenu(glWidth, glHeight);
+        // Keyboard: buka/tutup IME mengikuti io.WantTextInput frame ini.
+        SyncKeyboardWithImGui();
     }
 
     JNIEXPORT void JNICALL Java_imgui_il2cpp_tool_NativeMethods_onSurfaceChanged(JNIEnv *env, jclass clazz, jint width,

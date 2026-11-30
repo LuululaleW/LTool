@@ -997,3 +997,119 @@ secara native); key provider sempat terlihat di process list
 selama `opencode run` jalan (keterbatasan `{env:...}` yang
 diketahui — key tidak pernah ditulis ke file/log); perilaku runtime
 dialog (popup, fetch, delete) belum diuji di HP.
+
+## §13 — Ronde perbaikan uji HP pertama (30 Nov 14:09–14:28 WIB, 5 screenshot)
+
+### Bug 1 — Crash tema Hexagon / Clean Minimalist / beberapa warna (P0)
+Audit statis 12 preset + 7 style TIDAK menemukan satu pemicu crash
+deterministik pada matematika Hexagon/Clean itu sendiri. Yang ditemukan dan
+dikeraskan: `Lighten`/`Darken`/`Mix` cast float→uint32 tanpa clamp (UB)
+→ `Clamp01`/`ClampChan` (`Menu/Theme.cpp:64-113`); cast int→`Preset`
+tanpa validasi → fallback Royal Violet (`:348-375`); `kPresetNames[]`
+tanpa guard di combo → clamp 0–11 (`Main.cpp:~1218`); `ConfigGet<T>`
+melempar bila tipe JSON salah → try/catch + default (`Main.cpp:1608-1635`);
+`DrawHex` loop tanpa guard → rect finite, `r` clamp [16,90], grid cap
+256×256 (`Menu/AnimatedBg.cpp:354-420`); `DrawMatrix` font null +
+vektor kolom → guard null + cap 512 (`:~440-480`); `Draw` rect/dt/time
+non-finite → normalisasi tiap frame, `bgAlpha` clamp [30,100]
+(`:725-795`); `SpeedMul`/`GlowMul`/`NumDots` dari config tanpa clamp
+(`:~124-145`, `Main.cpp:~1537-1555`); `SpinColor`/`BorderColor` hue NaN
+→ clamp [0,1) (`:~150`, `:825`). **Uji HP tetap penentu.**
+
+### Bug 2 — Warna custom/background tidak berubah (P0)
+Tiga jalur putus: (1) `ApplyPresetFx` selalu menimpa `g_config.customColor`
+→ kini hanya bila preset memakai `COLOR_CUSTOM` (`Menu/AnimatedBg.cpp:685-715`);
+(2) warna custom background tidak pernah dipersist ("Session-only") → key
+baru `bgCustomColor` int 0xRRGGBB (`Main.cpp:1295-1315`, `:1558-1569`);
+(3) kontrol aksen/bg dasar hanya muncul bila preset == Custom + teks
+penjelasan terpotong → kontrol selalu terlihat; memilih warna otomatis
+pindah ke preset Custom (`switchToCustom`, persist `themePreset`) sehingga
+langsung diterapkan live; teks diganti `TextWrapped` (`Main.cpp:1317-1380`).
+Konsekuensi disengaja: memilih warna dari tema apa pun mengganti tema
+menjadi Custom (seluruh palet ikut berubah, bukan hanya aksennya).
+
+### Bug 3 — Border jendela terlalu tipis (P1)
+Akar: `WindowBorderSize = 1.0f` + `borderAlpha` Royal Violet 0.20, dan
+`ScaleAllSizes()` tidak men-scaling border. Perbaikan: `WindowBorderSize`
+1.0 → 3.0f, Child/Popup 1.0 → 2.0f (`Menu/Theme.cpp:530-532`); Royal
+Violet `borderAlpha` 0.20 → 0.60 (`:218`); `BorderColor` floor alpha
+efektif 0.35 kecuali `None` (`Menu/AnimatedBg.cpp:825-895`); rect border
+eksplisit 3px di `draw_thread` setelah `Begin` (`Main.cpp:495-508`).
+Hacker Matrix tetap tanpa border (`BORDER_NONE`, by design).
+
+### Bug 4 — Installer opencode gagal di HP (P0)
+Tarball asli `cli-linux-arm64-2.4.2.tgz` (123 MB, SHA-512 cocok) hanya
+punya 2 entry: `package/package.json` dan `package/bin/opencode`
+(269.667.320 byte, ELF aarch64). `extractTgz()` lama men-strip `package/`
+lalu menulis apa adanya → binary mendarat di `<dest>/bin/opencode`,
+sementara `installAsync()` memeriksa `<dest>/opencode`. Perbaikan
+(`OpencodeInstaller.java:198-267`): `extractTgz()` mengembalikan `File`,
+tiap regular file dinilai `binaryScore()` dari basename di kedalaman mana
+pun (`opencode` persis > `opencode-*` > `cli`, executable menang),
+kandidat ditulis langsung ke `<dest>/opencode`; bila tidak ada kandidat,
+error menyebut entry yang ditemukan (maks. 8 nama + total). Terverifikasi
+host terhadap tarball asli (byte-identik, SHA-256 sama dengan `tar` sistem,
+`canExecute()` true; tarball tanpa binary → error diagnostik; layout
+alternatif `opencode-linux-arm64` → dinormalisasi). Lokasi B2 tidak
+diubah: binary tetap `getExternalFilesDir()/opencode/opencode`.
+
+### Bug 5 — Split layout tidak ada di tab Tools (P1)
+Gate lama `lebar konten >= 700px` (`Tool/ClassesTab.cpp:1970`); jendela
+portrait ~662px → konten ~640px → split tidak pernah aktif. Perbaikan:
+threshold 480px (`:1992`); rasio adaptif `< 700px → 42/58`, `>= 700px →
+38/62` (`:1691`); toggle `Split layout (list | detail)` di panel Options
+(`:1659`) + checkbox `Split` di baris atas tab (`:1839`), persist di
+`class_tabs.json` (sudah ada). Fallback vertikal tidak disentuh.
+
+### Bug 6 — Warna tool/ESP aman + RGB (P1)
+`Vec4FromJson` clamp [0,1] + non-finite → fallback (`Tool/Esp.cpp:47-70`);
+`RainbowColor` guard `isfinite` untuk `rainbowSpeed` + float geometri
+(`:144-155`). Rainbow ESP terverifikasi sampai ke gambar: `RainbowColor`
+→ satu `rainbowCol` per frame → FOV circle, snap line, box, skeleton
+(`:538-543`). Chams dapat mode rainbow (visible hue berjalan, in-wall
+hue +180°) + UI + persist `chamsRainbow`/`chamsRainbowSpeed`
+(`Tool/Chams.h:60-62`, `Tool/Chams.cpp:325-340`, `:115-119`,
+`Tool/Esp.cpp:805-826`, `:157-164`, `:205-206`). Aksen tema dapat
+pemilih RGB bebas `ColorEdit3 "Warna aksen RGB"` (preset Custom,
+`Main.cpp:1354`). Catatan: `visibleColor`/`hiddenColor` di `Esp::Config`
+di-load + di-save tapi tidak pernah dipakai di `Draw()` dan tidak ada
+UI-nya — field mati, butuh keputusan desain sebelum difungsikan.
+
+### Bug 7 — Keyboard tidak muncul saat mengetuk InputText (P1, 14:28 WIB)
+Tiga lapis hilang: (1) override `onTouchEvent` di kedua wrapper tidak
+memanggil super → fokus-saat-sentuh bawaan View tidak pernah jalan →
+tambah `requestFocusFromTouch()` di ACTION_DOWN; (2) tidak ada
+`InputConnection` → tambah `ImGuiInputConnection.java` (baru,
+`BaseInputConnection` yang meneruskan commitText/setComposingText/
+deleteSurroundingText/sendKeyEvent/performEditorAction ke native) +
+`onCreateInputConnection` + `onCheckIsTextEditor()` di kedua wrapper;
+(3) `io.WantTextInput` tidak pernah dibaca → `SyncKeyboardWithImGui()`
+di `Main.cpp` (poll tiap frame di `onDrawFrame` setelah
+`internalDrawMenu`, hanya pada transisi) memanggil
+`MainActivity.showKeyboard`/`hideKeyboard` (baru, `@Keep`,
+InputMethodManager) via `WithMainActivity`. Native: JNI
+`onTextInput` (→ `AddInputCharactersUTF8`) + `onKeyEvent(keyCode,
+action, unicodeChar)` (→ `AddKeyEvent` + `AddInputCharacter`,
+pemetaan mengikuti `ImGui_ImplAndroid_KeyCodeToImGuiKey`, BACK tidak
+pernah dikonsumsi). `FLAG_NOT_TOUCHABLE`/`FLAG_NOT_FOCUSABLE` memang
+sudah dicabut di `startMenu()` ronde lalu — bukan penyebabnya.
+`SOFT_INPUT_ADJUST_NOTHING` dipertahankan (resize akan merusak viewport
+GL); keyboard dapat menutupi field di bawah — user bisa menggeser
+jendela. Mode inject tidak tercakup (tidak ada Activity/IME di sana).
+
+### Batasan yang diketahui (jujur)
+Di mode demo (APK tanpa game), `ConfigSet`/`ConfigGet` di-guard karena
+`Util::FileWriter` memanggil `Il2cpp::getDataPath()` di konstruktor
+(crash tanpa game) — akibatnya tema/bg di demo TIDAK tersimpan
+antar-restart (kembali ke Royal Violet + Plexus). Persistensi demo-mode
+butuh jalur simpan Java-side — perlu keputusan, bukan perbaikan cepat.
+
+### Verifikasi ronde ini
+Host: `Theme.cpp`, `AnimatedBg.cpp`, `ImGui.cpp`, `Esp.cpp`,
+`Chams.cpp`, `ClassesTab.cpp` g++ ✅; `Main.cpp` hanya 2 error artefak
+host-JNI yang sudah dikenal (`AttachCurrentThread`, baris 95 + 237
+setelah penambahan baris); `javac` 9 file Java ✅ (hanya note
+deprecation pre-existing). Belum terverifikasi tanpa HP: crash tema di
+HP, perubahan warna live di HP, border di HP, installer opencode di HP,
+split portrait di HP, keyboard muncul + ketikan masuk di semua tab HP,
+Chams rainbow di game, stabilitas Unity di game sungguhan.

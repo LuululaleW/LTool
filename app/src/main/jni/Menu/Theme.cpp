@@ -60,6 +60,22 @@ Preset CurrentPreset() { return g_currentPreset; }
 
 namespace
 {
+// Clamp helpers for the colour math below. A float->uint32_t cast of a
+// value outside [0,255] is UB, and an out-of-range `amt` would silently
+// produce it — so every derivation clamps its input AND its channels.
+// (BUG 1: with accent #FFFFFF (Clean) / #FFEA00 (Hexagon) on a #000000
+// bg, the unclamped helpers were one bad caller away from UB values
+// being used as sizes/alphas downstream.)
+float Clamp01(float v) { return v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v); }
+uint32_t ClampChan(float v)
+{
+    if (!(v > 0.0f))
+        return 0;
+    if (v >= 255.0f)
+        return 255;
+    return (uint32_t)v;
+}
+
 // Hex helper: 0xRRGGBB (+ optional alpha) -> ImVec4 in linear-ish sRGB space.
 ImVec4 Hex(uint32_t rgb, float alpha = 1.0f)
 {
@@ -72,23 +88,26 @@ ImVec4 Hex(uint32_t rgb, float alpha = 1.0f)
 // the same depth language as Royal Violet instead of one flat colour.
 uint32_t Lighten(uint32_t rgb, float amt) // mix toward white
 {
-    const uint32_t r = (uint32_t)(((rgb >> 16) & 0xFF) + (255 - ((rgb >> 16) & 0xFF)) * amt);
-    const uint32_t g = (uint32_t)(((rgb >> 8) & 0xFF) + (255 - ((rgb >> 8) & 0xFF)) * amt);
-    const uint32_t b = (uint32_t)((rgb & 0xFF) + (255 - (rgb & 0xFF)) * amt);
+    amt = Clamp01(amt);
+    const uint32_t r = ClampChan(((rgb >> 16) & 0xFF) + (255 - ((rgb >> 16) & 0xFF)) * amt);
+    const uint32_t g = ClampChan(((rgb >> 8) & 0xFF) + (255 - ((rgb >> 8) & 0xFF)) * amt);
+    const uint32_t b = ClampChan((rgb & 0xFF) + (255 - (rgb & 0xFF)) * amt);
     return (r << 16) | (g << 8) | b;
 }
 uint32_t Darken(uint32_t rgb, float amt) // mix toward black
 {
-    const uint32_t r = (uint32_t)(((rgb >> 16) & 0xFF) * (1.0f - amt));
-    const uint32_t g = (uint32_t)(((rgb >> 8) & 0xFF) * (1.0f - amt));
-    const uint32_t b = (uint32_t)((rgb & 0xFF) * (1.0f - amt));
+    amt = Clamp01(amt);
+    const uint32_t r = ClampChan(((rgb >> 16) & 0xFF) * (1.0f - amt));
+    const uint32_t g = ClampChan(((rgb >> 8) & 0xFF) * (1.0f - amt));
+    const uint32_t b = ClampChan((rgb & 0xFF) * (1.0f - amt));
     return (r << 16) | (g << 8) | b;
 }
 uint32_t Mix(uint32_t a, uint32_t b, float t) // a -> b by t
 {
-    const uint32_t r = (uint32_t)(((a >> 16) & 0xFF) + (((b >> 16) & 0xFF) - ((a >> 16) & 0xFF)) * t);
-    const uint32_t g = (uint32_t)(((a >> 8) & 0xFF) + (((b >> 8) & 0xFF) - ((a >> 8) & 0xFF)) * t);
-    const uint32_t bl = (uint32_t)((a & 0xFF) + ((b & 0xFF) - (a & 0xFF)) * t);
+    t = Clamp01(t);
+    const uint32_t r = ClampChan(((a >> 16) & 0xFF) + (((b >> 16) & 0xFF) - ((a >> 16) & 0xFF)) * t);
+    const uint32_t g = ClampChan(((a >> 8) & 0xFF) + (((b >> 8) & 0xFF) - ((a >> 8) & 0xFF)) * t);
+    const uint32_t bl = ClampChan((a & 0xFF) + ((b & 0xFF) - (a & 0xFF)) * t);
     return (r << 16) | (g << 8) | bl;
 }
 
@@ -110,7 +129,7 @@ struct Palette
     uint32_t textFaint; // faintest text (hints)
     uint32_t muted;     // legacy alias for secondary text (kept for compat)
     uint32_t border;    // window / frame borders
-    float borderAlpha;  // border opacity (Royal Violet uses a 0.20 hairline)
+    float borderAlpha;  // border opacity (Royal Violet uses 0.60; BUG 3 — 0.20 was invisible on HP)
     uint32_t header;    // header / tab base
     uint32_t scrollbar; // scrollbar grab base
 };
@@ -178,7 +197,7 @@ Palette FromRef(const RefPalette &r)
 //   header violet #6D4FC2 (used as HeaderActive / TabActive tint base via
 //   `header`). Gold #FFD479 is used sparingly (accent2): tab-active
 //   underline feel via TabActive + gold text highlights, never as a
-//   main fill. Border is a violet hairline at 0.20 alpha.
+//   main fill. Border is violet at 0.60 alpha (BUG 3 — was a 0.20 hairline, invisible on HP).
 constexpr Palette kRoyalViolet = {
     0x0E0A18, // bg (app background)
     0x1D1629, // windowBg (top of window gradient #1D1629 -> #171222)
@@ -196,7 +215,8 @@ constexpr Palette kRoyalViolet = {
     0x5D5470, // text faint
     0xB7AEC9, // muted (= secondary)
     0x9B7FF0, // border (violet hairline)
-    0.20f,    // borderAlpha
+    0.60f,    // borderAlpha (BUG 3: was 0.20 — with a 1px border the
+              // default theme's border was effectively invisible on HP)
     0x2A2050, // header (header bar gradient top #2A2050 -> #1E1736)
     0x9B7FF0, // scrollbar
 };
@@ -327,6 +347,13 @@ const RefPalette *RefFor(Preset preset)
 
 Palette PaletteFor(Preset preset)
 {
+    // BUG 1: Apply() receives (Preset)selectedTheme — an int cast from
+    // the Settings combo / tool_conf.json. An out-of-range value must
+    // never index anything or fall through to an arbitrary preset:
+    // fall back to the Royal Violet default.
+    const int pi = (int)preset;
+    if (pi < 0 || pi >= (int)Preset::Count)
+        return kRoyalViolet;
     if (const RefPalette *ref = RefFor(preset))
         return FromRef(*ref);
     if (preset == Preset::Custom)
@@ -334,7 +361,14 @@ Palette PaletteFor(Preset preset)
         // Built from the user's own accent + bg base, layered the same
         // way as the ported presets (never one flat colour).
         const uint32_t accent = g_customAccent;
-        const uint32_t bg = kBgBaseValues[g_customBgBase];
+        // g_customBgBase is clamped by its setter, but clamp again here
+        // so no future writer can index kBgBaseValues out of range.
+        int bgIdx = g_customBgBase;
+        if (bgIdx < 0)
+            bgIdx = 0;
+        if (bgIdx > 3)
+            bgIdx = 3;
+        const uint32_t bg = kBgBaseValues[bgIdx];
         const RefPalette c{bg, accent, Darken(accent, 0.25f), Lighten(accent, 0.45f),
                            0xF2EEFB, 0xB7AEC9, 0x8A8098, 0x5D5470,
                            0xFFD479, 0xFF5C5C, 0.35f,
@@ -488,9 +522,14 @@ void Apply(ImGuiStyle &style, Preset preset)
     style.ScrollbarRounding = 8.0f;
     style.GrabRounding = 8.0f;
     style.TabRounding = 6.0f;
-    style.WindowBorderSize = 1.0f;
-    style.ChildBorderSize = 1.0f;
-    style.PopupBorderSize = 1.0f;
+    // Border thickness (BUG 3, uji HP 30 Nov 14:09 WIB: border 1px
+    // tidak kelihatan di layar HP). ScaleAllSizes() does NOT scale
+    // border sizes (imgui.cpp), so these are final pixels: 3px window
+    // border + an explicit same-colour rect drawn in Main.cpp
+    // (draw_thread, right after Begin) double the effective opacity.
+    style.WindowBorderSize = 3.0f;
+    style.ChildBorderSize = 2.0f;
+    style.PopupBorderSize = 2.0f;
     style.FrameBorderSize = 0.0f;
     style.TabBorderSize = 0.0f;
 

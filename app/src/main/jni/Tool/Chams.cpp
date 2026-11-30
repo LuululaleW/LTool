@@ -16,6 +16,7 @@
 #include "Includes/obfuscate.h"
 #include <GLES3/gl3.h>
 #include <algorithm>
+#include <cmath>
 #include <dlfcn.h>
 #include <mutex>
 #include <unordered_set>
@@ -31,6 +32,11 @@ int s_mode = 0; // 0 = off
 std::string s_shaderName = "unity_SHC";
 ImVec4 s_inWallColor = ImVec4(1.0f, 0.0f, 0.0f, 1.0f);  // merah (referensi)
 ImVec4 s_visibleColor = ImVec4(0.0f, 1.0f, 0.0f, 1.0f); // hijau (referensi)
+
+// Rainbow (BUG 6, 30 Nov): hue berputar untuk visible, hue + 180° untuk
+// in-wall. Speed 0.5x–3x, default 1.5x (sama seperti ESP).
+bool s_rainbow = false;
+float s_rainbowSpeed = 1.5f;
 
 // Batas bawah jumlah segitiga supaya UI/HUD kecil tidak ikut diwarnai
 // (sama seperti referensi: count < 2000 dilewati).
@@ -97,8 +103,21 @@ void new_glDrawElements(GLenum mode, GLsizei count, GLenum type, const void *ind
     glGetFloatv(GL_BLEND_COLOR, blendColor);
     glGetFloatv(GL_LINE_WIDTH, &lineWidth);
 
-    const float vr = s_visibleColor.x, vg = s_visibleColor.y, vb = s_visibleColor.z;
-    const float ir = s_inWallColor.x, ig = s_inWallColor.y, ib = s_inWallColor.z;
+    const float vr0 = s_visibleColor.x, vg0 = s_visibleColor.y, vb0 = s_visibleColor.z;
+    const float ir0 = s_inWallColor.x, ig0 = s_inWallColor.y, ib0 = s_inWallColor.z;
+    // Rainbow (BUG 6): satu hue untuk visible, hue + 180° untuk in-wall
+    // supaya keduanya tetap bisa dibedakan saat mode 6/7. Warna Fixed
+    // tidak diubah — kembali saat rainbow dimatikan.
+    float vr = vr0, vg = vg0, vb = vb0;
+    float ir = ir0, ig = ig0, ib = ib0;
+    if (s_rainbow)
+    {
+        float hue = std::fmod((float)ImGui::GetTime() * s_rainbowSpeed, 360.0f);
+        if (hue < 0.0f)
+            hue += 360.0f;
+        ImGui::ColorConvertHSVtoRGB(hue / 360.0f, 1.0f, 1.0f, vr, vg, vb);
+        ImGui::ColorConvertHSVtoRGB(std::fmod(hue + 180.0f, 360.0f) / 360.0f, 1.0f, 1.0f, ir, ig, ib);
+    }
 
     switch (s_mode)
     {
@@ -301,6 +320,25 @@ ImVec4 &GetInWallColor()
 ImVec4 &GetVisibleColor()
 {
     return s_visibleColor;
+}
+
+void SetRainbow(bool on, float speed)
+{
+    s_rainbow = on;
+    // BUG 6: clamp(NaN) mengembalikan NaN — paksa finite dulu.
+    if (!std::isfinite(speed))
+        speed = 1.5f;
+    s_rainbowSpeed = std::clamp(speed, 0.5f, 3.0f);
+}
+
+bool IsRainbow()
+{
+    return s_rainbow;
+}
+
+float GetRainbowSpeed()
+{
+    return s_rainbowSpeed;
 }
 
 const std::vector<std::string> &SeenShaders()

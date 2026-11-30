@@ -49,7 +49,18 @@ ImVec4 Vec4FromJson(const nlohmann::ordered_json &j, const ImVec4 &fallback)
     try
     {
         if (j.is_array() && j.size() == 4)
-            return ImVec4(j[0].get<float>(), j[1].get<float>(), j[2].get<float>(), j[3].get<float>());
+        {
+            // BUG 6 (30 Nov): nilai JSON di luar [0,1] / NaN (file diedit
+            // tangan) dulu lolos mentah ke ColorConvertFloat4ToU32 dan
+            // glBlendColor. Sanitise ke [0,1]; komponen non-finite kembali
+            // ke fallback supaya tidak ada warna yang bisa crash.
+            auto comp = [&fallback](const nlohmann::ordered_json &v, float fb) {
+                float f = v.get<float>();
+                return std::isfinite(f) ? std::clamp(f, 0.0f, 1.0f) : fb;
+            };
+            return ImVec4(comp(j[0], fallback.x), comp(j[1], fallback.y),
+                          comp(j[2], fallback.z), comp(j[3], fallback.w));
+        }
     }
     catch (...)
     {
@@ -128,7 +139,29 @@ void LoadConfig()
         if (fresh.colorMode != "rainbow")
             fresh.colorMode = "fixed"; // unknown value -> fixed, never crash
         fresh.rainbowSpeed = JsonOr<float>(j, "rainbowSpeed", fresh.rainbowSpeed);
+        // BUG 6 (30 Nov): std::clamp(NaN, ...) mengembalikan NaN, dan hue
+        // NaN meracuni RainbowColor. Paksa finite dulu, baru clamp.
+        if (!std::isfinite(fresh.rainbowSpeed))
+            fresh.rainbowSpeed = 1.5f;
         fresh.rainbowSpeed = std::clamp(fresh.rainbowSpeed, 0.5f, 3.0f);
+        // BUG 6: angka NaN/inf di JSON (file diedit tangan) membuat rect
+        // ESP NaN. Kembalikan ke default bila tidak finite.
+        auto finiteOr = [](float v, float fb) { return std::isfinite(v) ? v : fb; };
+        fresh.maxDistance = finiteOr(fresh.maxDistance, 150.0f);
+        fresh.fovRadius = finiteOr(fresh.fovRadius, 210.0f);
+        fresh.boxHeightRatio = finiteOr(fresh.boxHeightRatio, 0.78f);
+        fresh.boxWidthRatio = finiteOr(fresh.boxWidthRatio, 0.72f);
+        fresh.headOffset = finiteOr(fresh.headOffset, 1.8f);
+        fresh.feetOffset = finiteOr(fresh.feetOffset, 0.05f);
+        // Chams rainbow (BUG 6): tidak ada file config sendiri, jadi ikut
+        // esp_config.json. Chams::SetRainbow hanya mengubah statis.
+        {
+            bool chamsRainbow = JsonOr<bool>(j, "chamsRainbow", false);
+            float chamsSpeed = JsonOr<float>(j, "chamsRainbowSpeed", 1.5f);
+            if (!std::isfinite(chamsSpeed))
+                chamsSpeed = 1.5f;
+            Chams::SetRainbow(chamsRainbow, std::clamp(chamsSpeed, 0.5f, 3.0f));
+        }
         fresh.targetClass = JsonOr<std::string>(j, "targetClass", fresh.targetClass);
         fresh.healthGetter = JsonOr<std::string>(j, "healthGetter", fresh.healthGetter);
         fresh.maxHealthGetter = JsonOr<std::string>(j, "maxHealthGetter", fresh.maxHealthGetter);
@@ -169,6 +202,8 @@ void SaveConfig()
         j["hiddenColor"] = Vec4ToJson(g_config.hiddenColor);
         j["colorMode"] = g_config.colorMode;
         j["rainbowSpeed"] = g_config.rainbowSpeed;
+        j["chamsRainbow"] = Chams::IsRainbow();
+        j["chamsRainbowSpeed"] = Chams::GetRainbowSpeed();
         j["targetClass"] = g_config.targetClass;
         j["healthGetter"] = g_config.healthGetter;
         j["maxHealthGetter"] = g_config.maxHealthGetter;
@@ -762,6 +797,33 @@ void DrawSettings()
     }
     ImGui::ColorEdit4("Chams in-wall color", (float *)&Chams::GetInWallColor());
     ImGui::ColorEdit4("Chams visible color", (float *)&Chams::GetVisibleColor());
+    // Chams rainbow (BUG 6, 30 Nov): sebelumnya kedua warna Chams hanya
+    // Fixed — tidak ada pilihan Rainbow/RGB seperti warna ESP. Bila aktif,
+    // visible mengikuti hue yang berputar, in-wall hue +180° supaya mode
+    // 6/7 tetap bisa membedakan tertutup dinding vs terlihat. Warna Fixed
+    // di atas disimpan dan kembali saat rainbow dimatikan. Live: dibaca
+    // tiap glDrawElements dari Chams.cpp; tersimpan di esp_config.json.
+    {
+        bool chamsRainbow = Chams::IsRainbow();
+        if (ImGui::Checkbox("Chams rainbow", &chamsRainbow))
+        {
+            Chams::SetRainbow(chamsRainbow, Chams::GetRainbowSpeed());
+            SaveConfig();
+        }
+    }
+    if (Chams::IsRainbow())
+    {
+        float chamsSpeed = Chams::GetRainbowSpeed();
+        if (ImGui::SliderFloat("Chams rainbow speed", &chamsSpeed, 0.5f, 3.0f, "%.1fx"))
+        {
+            Chams::SetRainbow(true, chamsSpeed);
+            SaveConfig();
+        }
+        ImVec4 preview = RainbowColor((float)ImGui::GetTime(), Chams::GetRainbowSpeed());
+        ImGui::ColorButton("##chamsRainbowPreview", preview, ImGuiColorEditFlags_NoPicker, ImVec2(48, 0));
+        ImGui::SameLine();
+        ImGui::TextDisabled("Visible mengikuti hue ini, in-wall hue +180°.");
+    }
     {
         std::string shaderBtn = "Shader: " + Chams::GetShaderName();
         if (ImGui::Button(shaderBtn.c_str()))

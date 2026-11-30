@@ -1652,6 +1652,13 @@ void ClassesTab::DrawListOptionsPanel()
     ImGui::TextDisabled("System = UnityEngine.*, Unity.*, System.*, mscorlib, Mono.*");
     if (optionsFavoritesOnly && favorites.empty())
         ImGui::TextDisabled("No favorites yet — star a class with the star button first.");
+    ImGui::Separator();
+    // Split layout toggle (BUG 5, 30 Nov — item A5 audit): the setting
+    // existed in class_tabs.json but had no UI, so the user could never
+    // turn split off. Saved immediately via Tool::ConfigSave().
+    if (ImGui::Checkbox("Split layout (list | detail)", &splitLayout))
+        Tool::ConfigSave();
+    ImGui::TextDisabled("Split aktif bila lebar konten >= 480 px; di bawah itu daftar vertikal.");
 }
 
 void ClassesTab::DrawSplitLayout()
@@ -1677,7 +1684,12 @@ void ClassesTab::DrawSplitLayout()
             ordered.push_back(klass);
     }
 
-    float listW = ImGui::GetContentRegionAvail().x * 0.38f;
+    // Split ratio by width (BUG 5, 30 Nov): portrait content ~640 px gets
+    // 42/58 (list ~269 px, detail ~371 px — both still readable); wide /
+    // landscape windows keep the original 38/62.
+    const float availW = ImGui::GetContentRegionAvail().x;
+    const float listRatio = availW < 700.0f ? 0.42f : 0.38f;
+    float listW = availW * listRatio;
     ImGui::BeginChild("ClassList", ImVec2(listW, 0), true, ImGuiWindowFlags_HorizontalScrollbar);
     if (ordered.empty())
     {
@@ -1821,6 +1833,11 @@ void ClassesTab::Draw(int index, bool closeable)
             DrawListOptionsPanel();
             ImGui::EndPopup();
         }
+        // Split toggle, visible at the top of the tab (BUG 5, 30 Nov):
+        // same setting as the Options-panel checkbox, saved at once.
+        ImGui::SameLine();
+        if (ImGui::Checkbox("Split", &splitLayout))
+            Tool::ConfigSave();
 
         {
             static bool processing = false;
@@ -1967,7 +1984,12 @@ void ClassesTab::Draw(int index, bool closeable)
         ImGui::Separator();
         // Wide window + split layout on: class list | class detail.
         // Narrow / portrait windows keep the classic single-column list.
-        if (splitLayout && ImGui::GetContentRegionAvail().x >= 700.0f)
+        // BUG 5 (30 Nov): the old threshold was 700 px, but a portrait
+        // window is only ~640 px of content (92% of a 720 px screen), so
+        // split NEVER fired on the phone. 480 px keeps split on every
+        // real phone portrait (list ~269 px / detail ~371 px at 640 px)
+        // and still falls back to vertical on narrow windows (< 480 px).
+        if (splitLayout && ImGui::GetContentRegionAvail().x >= 480.0f)
         {
             DrawSplitLayout();
         }
