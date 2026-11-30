@@ -1,0 +1,194 @@
+package imgui.il2cpp.tool;
+
+import android.content.Context;
+import android.graphics.PixelFormat;
+import android.opengl.EGL14;
+import android.opengl.EGLExt;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.util.Log;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+
+/**
+ * Raw SurfaceView overlay for the ImGui menu, mirroring GlViewWrapper but
+ * without GLSurfaceView: this class owns its EGL display/context and its own
+ * render thread, so pause/resume is explicit and it never fights the
+ * GLSurfaceView render thread. The thread calls the same JNI entry points
+ * (NativeMethods.onSurfaceCreate / onSurfaceChanged / onDrawFrame).
+ */
+public class SurfaceViewWrapper extends SurfaceView implements SurfaceHolder.Callback {
+
+    private static final String TAG = "SurfaceViewWrapper";
+
+    private Thread renderThread;
+    private volatile boolean running;
+    private volatile boolean paused;
+    private volatile boolean surfaceReady;
+    private volatile boolean nativeSurfaceCreated;
+    private volatile int surfaceWidth;
+    private volatile int surfaceHeight;
+
+    private EGLDisplay eglDisplay = EGL14.EGL_NO_DISPLAY;
+    private EGLContext eglContext = EGL14.EGL_NO_CONTEXT;
+    private EGLSurface eglSurface = EGL14.EGL_NO_SURFACE;
+
+    public SurfaceViewWrapper(Context context) {
+        super(context);
+        getHolder().setFormat(PixelFormat.TRANSPARENT);
+        setZOrderOnTop(true);
+        getHolder().addCallback(this);
+    }
+
+    /** Pause rendering (e.g. activity onPause). The thread is stopped. */
+    public void pauseRendering() {
+        paused = true;
+        stopRenderThread();
+    }
+
+    /** Resume rendering (e.g. activity onResume). The thread is restarted. */
+    public void resumeRendering() {
+        paused = false;
+        if (surfaceReady) {
+            startRenderThread();
+        }
+    }
+
+    @Override
+    public void surfaceCreated(SurfaceHolder holder) {
+        surfaceReady = true;
+        if (!paused) {
+            startRenderThread();
+        }
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        surfaceWidth = width;
+        surfaceHeight = height;
+        if (!paused && surfaceReady) {
+            startRenderThread();
+        }
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder holder) {
+        surfaceReady = false;
+        stopRenderThread();
+    }
+
+    private synchronized void startRenderThread() {
+        if (renderThread != null && renderThread.isAlive()) {
+            return;
+        }
+        running = true;
+        renderThread = new Thread(this::renderLoop, "Libtool-SurfaceView");
+        renderThread.start();
+    }
+
+    private synchronized void stopRenderThread() {
+        running = false;
+        Thread t = renderThread;
+        renderThread = null;
+        if (t != null) {
+            try {
+                t.join(1000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+    }
+
+    private boolean initEgl() {
+        eglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        if (eglDisplay == EGL14.EGL_NO_DISPLAY) {
+            Log.e(TAG, "eglGetDisplay failed");
+            return false;
+        }
+        int[] version = new int[2];
+        if (!EGL14.eglInitialize(eglDisplay, version, 0, version, 1)) {
+            Log.e(TAG, "eglInitialize failed");
+            return false;
+        }
+        int[] configAttribs = {
+                EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+                EGL14.EGL_RED_SIZE, 8,
+                EGL14.EGL_GREEN_SIZE, 8,
+                EGL14.EGL_BLUE_SIZE, 8,
+                EGL14.EGL_ALPHA_SIZE, 8,
+                EGL14.EGL_DEPTH_SIZE, 16,
+                EGL14.EGL_STENCIL_SIZE, 0,
+                EGL14.EGL_NONE
+        };
+        EGLConfig[] configs = new EGLConfig[1];
+        int[] numConfigs = new int[1];
+        if (!EGL14.eglChooseConfig(eglDisplay, configAttribs, 0, configs, 0, 1, numConfigs, 0)
+                || numConfigs[0] == 0) {
+            Log.e(TAG, "eglChooseConfig failed");
+            return false;
+        }
+        int[] contextAttribs = {EGL14.EGL_CONTEXT_CLIENT_VERSION, 3, EGL14.EGL_NONE};
+        eglContext = EGL14.eglCreateContext(eglDisplay, configs[0], EGL14.EGL_NO_CONTEXT, contextAttribs, 0);
+        if (eglContext == EGL14.EGL_NO_CONTEXT) {
+            Log.e(TAG, "eglCreateContext failed");
+            return false;
+        }
+        eglSurface = EGL14.eglCreateWindowSurface(eglDisplay, configs[0], getHolder().getSurface(), null, 0);
+        if (eglSurface == EGL14.EGL_NO_SURFACE) {
+            Log.e(TAG, "eglCreateWindowSurface failed");
+            return false;
+        }
+        if (!EGL14.eglMakeCurrent(eglDisplay, eglSurface, eglSurface, eglContext)) {
+            Log.e(TAG, "eglMakeCurrent failed");
+            return false;
+        }
+        return true;
+    }
+
+    private void releaseEgl() {
+        if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
+            EGL14.eglMakeCurrent(eglDisplay, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+            if (eglSurface != EGL14.EGL_NO_SURFACE) {
+                EGL14.eglDestroySurface(eglDisplay, eglSurface);
+                eglSurface = EGL14.EGL_NO_SURFACE;
+            }
+            if (eglContext != EGL14.EGL_NO_CONTEXT) {
+                EGL14.eglDestroyContext(eglDisplay, eglContext);
+                eglContext = EGL14.EGL_NO_CONTEXT;
+            }
+            EGL14.eglTerminate(eglDisplay);
+            eglDisplay = EGL14.EGL_NO_DISPLAY;
+        }
+    }
+
+    private void renderLoop() {
+        if (!initEgl()) {
+            releaseEgl();
+            running = false;
+            return;
+        }
+        if (!nativeSurfaceCreated) {
+            nativeSurfaceCreated = true;
+            NativeMethods.onSurfaceCreate();
+        }
+        int lastWidth = 0;
+        int lastHeight = 0;
+        while (running && surfaceReady) {
+            int w = surfaceWidth;
+            int h = surfaceHeight;
+            if (w > 0 && h > 0 && (w != lastWidth || h != lastHeight)) {
+                lastWidth = w;
+                lastHeight = h;
+                NativeMethods.onSurfaceChanged(w, h);
+            }
+            NativeMethods.onDrawFrame();
+            if (!EGL14.eglSwapBuffers(eglDisplay, eglSurface)) {
+                Log.e(TAG, "eglSwapBuffers failed: 0x" + Integer.toHexString(EGL14.eglGetError()));
+                break;
+            }
+        }
+        releaseEgl();
+    }
+}
