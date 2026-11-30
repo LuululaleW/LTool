@@ -1,0 +1,56 @@
+# Libtool 1.0-dev — notes Agent A (UI/Tema + Split Layout + Mode Render)
+# File ini ditulis Agent A; parent yang menggabungkan + menambahkan ke CMake.
+
+## 1. CMAKE — SATU BARIS (tambahkan ke LOCAL_SRC_FILES di
+##    Libtool/app/src/main/jni/CMakeLists.txt, mis. setelah "Menu/ImGui.cpp"):
+        Menu/Theme.cpp
+
+## 2. File yang dibuat / diubah Agent A
+# Baru:
+#   app/src/main/jni/Menu/Theme.h, Menu/Theme.cpp
+#   app/src/main/java/imgui/il2cpp/tool/SurfaceViewWrapper.java
+# Diubah:
+#   app/src/main/jni/Menu/ImGui.h  (enum RenderMode + extern g_renderMode)
+#   app/src/main/jni/Menu/ImGui.cpp (Theme::Apply di setupMenu)
+#   app/src/main/jni/Tool/ClassesTab.h/.cpp (split layout + favorit)
+#   app/src/main/jni/Main.cpp (Settings: Tema, Split Layout, Render Mode;
+#     on_init: load themePreset + renderMode; draw_thread: doChangeTheme)
+#   app/src/main/java/imgui/il2cpp/tool/MainActivity.java (pilih view
+#     dari SharedPreferences libtool_render_mode + restartOverlay +
+#     setRenderMode)
+# TIDAK disentuh: CMakeLists.txt, Tool/ModMenuGenerator*, Tool/PatchPresets*,
+#   Tool/Disassembler*, Tool/LuaRunner*, Tool/AiAgent*, hook/tracer/patcher.
+
+## 3. Integrasi yang masih harus dilakukan parent / agent lain
+# a. Tambahkan baris CMake di atas, lalu build Gradle penuh (tidak ada
+#    NDK/device di VM ini, jadi belum pernah di-build).
+# b. JEMBATAN renderMode native -> Java BELUM ADA: Settings native menulis
+#    "renderMode" ke tool_conf.json (di persistentDataPath game, tidak bisa
+#    dibaca Activity), sedangkan MainActivity membaca SharedPreferences
+#    "libtool_prefs" / "libtool_render_mode". MainActivity.setRenderMode(ctx,
+#    mode) sudah disediakan sebagai target pemanggil. Opsi wiring: simpan
+#    JavaVM* di JNI_OnLoad + simpan Activity/Context statis di
+#    MainActivity.onCreate, lalu tambah JNI kecil yang memanggil
+#    MainActivity.setRenderMode. Sampai ada jembatan itu, mode SurfaceView
+#    hanya aktif bila pref sudah ditulis (mis. manual/di-test via adb).
+#    Perilaku lama tetap aman: default pref = GLSurfaceView; mode EGL_HOOK
+#    di activity Java juga jatuh ke GlViewWrapper.
+# c. Glyph bintang favorit (★/☆) di daftar class: Roboto 40px bawaan
+#    kemungkinan besar punya glyph ini, tapi kalau di device tampil kotak
+#    kosong, ganti label SmallButton jadi "*" / "-" di DrawSplitLayout().
+# d. Split layout aktif bila lebar konten tab >= 700px dan toggle menyala;
+#    favorit + splitLayout tersimpan di class_tabs.json (field baru
+#    "favorites" dan "splitLayout", dibaca defensif — config lama tetap load).
+
+## 4. Verifikasi yang SUDAH dilakukan Agent A (tanpa NDK/device)
+# - Menu/Theme.cpp: lolos g++ -std=c++20 -fsyntax-only (dengan stub jni.h /
+#   android/log.h; sempat gagal karena <cstdint> hilang + 3 ImGuiCol yang
+#   tidak ada di ImGui 1.90.2 — sudah diperbaiki).
+# - Java (SurfaceViewWrapper + MainActivity + GlViewWrapper +
+#   NativeMethods): lolos javac dengan android.jar SDK + stub
+#   androidx.annotation.Keep (sempat gagal karena EGL_OPENGL_ES3_BIT tidak
+#   ada — konstanta benar EGLExt.EGL_OPENGL_ES3_BIT_KHR).
+# - ClassesTab.cpp / Main.cpp / ImGui.cpp: BELUM bisa syntax-check penuh
+#   (stub jni.h kosong tidak cukup — Il2cpp.h butuh definisi JNIEnv asli);
+#   hanya cek keseimbangan kurung + review potongan edit.
+# - TIDAK ADA build Gradle penuh dan TIDAK ADA uji di device/emulator.

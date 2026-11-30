@@ -1,0 +1,198 @@
+package imgui.il2cpp.tool;
+
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.graphics.PixelFormat;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.Gravity;
+import android.view.Display;
+import android.graphics.Rect;
+import android.graphics.Point;
+import androidx.annotation.Keep;
+
+import java.io.File;
+
+public class MainActivity extends Activity {
+    static {
+        System.loadLibrary("Tool");
+    }
+
+    // Render mode saved by the native Settings tab ("renderMode" in
+    // tool_conf.json is mirrored here under the same key name):
+    //   0 = EGL Hook (no overlay view in the Java app; falls back to
+    //       GLSurfaceView here because there is no game EGL to hook),
+    //   1 = Overlay GLSurfaceView (default, GlViewWrapper),
+    //   2 = SurfaceView EGL (SurfaceViewWrapper, own EGL thread).
+    public static final String PREFS_NAME = "libtool_prefs";
+    public static final String PREF_RENDER_MODE = "libtool_render_mode";
+    public static final int RENDER_MODE_EGL_HOOK = 0;
+    public static final int RENDER_MODE_GLSURFACEVIEW = 1;
+    public static final int RENDER_MODE_SURFACEVIEW = 2;
+
+    private static View currentOverlayView;
+    private static WindowManager currentOverlayWm;
+
+    //Thanks to @P0K0 on youtube!;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        // Register this Activity with the native lib (render-mode bridge).
+        // Guarded: if the native entry is missing, the app still starts.
+        try {
+            NativeMethods.setActivityContext(this);
+        } catch (Throwable ignored) {
+        }
+        startMain(this);
+    }
+
+    @Keep
+    public static void startMain(Context ctx) {
+        Handler handler = new Handler(Looper.getMainLooper());
+        handler.postDelayed(() -> {
+            startMenu(ctx);
+        }, 100);
+    }
+
+    /** Persist the render mode chosen from the native Settings tab.
+     *  Called from native code via the JNI bridge in Main.cpp
+     *  (WithMainActivity). @Keep: R8 (release, minifyEnabled) must not
+     *  strip/rename this — it is only referenced from native code.
+     *  The mode is read from these prefs on every startMenu() call. */
+    @Keep
+    public static void setRenderMode(Context ctx, int mode) {
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putInt(PREF_RENDER_MODE, mode).apply();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Remove the current overlay view (if any) and add it again, e.g. after
+     *  the render mode changed. Safe to call from the UI thread.
+     *  @Keep: called only from native code via the JNI bridge (Main.cpp),
+     *  so R8 must not strip/rename it. */
+    @Keep
+    public static void restartOverlay(Context ctx) {
+        if (currentOverlayView != null && currentOverlayWm != null) {
+            try {
+                currentOverlayWm.removeView(currentOverlayView);
+            } catch (Exception ignored) {
+            }
+            currentOverlayView = null;
+            currentOverlayWm = null;
+        }
+        startMenu(ctx);
+    }
+
+    /** Download opencode via OpencodeInstaller (background thread).
+     *  Called from native code via the JNI bridge (Main.cpp,
+     *  InstallOpencodeViaJava) from the AI Agent tab. Progress, success
+     *  and failure are reported back to native through
+     *  NativeMethods.setOpencodeInstallStatus(String) so the menu can
+     *  show them. The binary lands in getExternalFilesDir()/opencode —
+     *  the APP's folder, not the game's data folder (see DESIGN.md for
+     *  how to use it from injected mode). @Keep: called only from
+     *  native code, so R8 must not strip/rename it. */
+    @Keep
+    public static void installOpencode(Context ctx) {
+        try {
+            final Context appCtx = ctx.getApplicationContext();
+            NativeMethods.setOpencodeInstallStatus("Mengunduh opencode... (~270 MB)");
+            OpencodeInstaller.installAsync(appCtx, new OpencodeInstaller.Callback() {
+                private long lastMb = -1;
+
+                @Override
+                public void onProgress(long downloadedBytes, long totalBytes) {
+                    // Throttle: laporkan ke native hanya tiap 1 MB (callback
+                    // mentah datang per buffer baca, ribuan kali).
+                    long mb = downloadedBytes / (1024 * 1024);
+                    if (mb != lastMb) {
+                        lastMb = mb;
+                        NativeMethods.setOpencodeInstallStatus("Mengunduh opencode: " + mb + " MB"
+                                + (totalBytes > 0 ? " / " + (totalBytes / (1024 * 1024)) + " MB" : ""));
+                    }
+                }
+
+                @Override
+                public void onDone(File bin) {
+                    try {
+                        new AiAgentConfig(appCtx).setOpencodePath(bin.getAbsolutePath());
+                    } catch (Exception ignored) {
+                    }
+                    NativeMethods.setOpencodeInstallStatus("installed: " + bin.getAbsolutePath());
+                }
+
+                @Override
+                public void onError(String message) {
+                    NativeMethods.setOpencodeInstallStatus("FAILED: " + message);
+                }
+            });
+        } catch (Throwable t) {
+            try {
+                NativeMethods.setOpencodeInstallStatus("FAILED: " + t.getMessage());
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    public static void startMenu(Context ctx) {
+        WindowManager wm = ((Activity) ctx).getWindowManager();
+        WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                0, 0,
+                                                WindowManager.LayoutParams.TYPE_APPLICATION,
+                                                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE |
+                                                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE |
+                                                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                                                PixelFormat.TRANSPARENT);
+        lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL;
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+        lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
+
+        int renderMode = RENDER_MODE_GLSURFACEVIEW;
+        try {
+            SharedPreferences prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            renderMode = prefs.getInt(PREF_RENDER_MODE, RENDER_MODE_GLSURFACEVIEW);
+        } catch (Exception ignored) {
+        }
+
+        View view;
+        if (renderMode == RENDER_MODE_SURFACEVIEW) {
+            try {
+                view = new SurfaceViewWrapper(ctx);
+            } catch (Exception e) {
+                // Fall back to the proven GLSurfaceView overlay.
+                view = new GlViewWrapper(ctx);
+            }
+        } else {
+            view = new GlViewWrapper(ctx);
+        }
+
+        Display display = wm.getDefaultDisplay();
+        Point size = new Point();
+        display.getRealSize(size);
+        int screenWidth = size.x;
+        int screenHeight = size.y;
+
+
+        Rect rect = new Rect();
+        view.getWindowVisibleDisplayFrame(rect);
+        int statusBarHeight = rect.top;
+
+        lp.width = screenWidth;
+        lp.height = screenHeight - statusBarHeight;
+
+        wm.addView(view, lp);
+        currentOverlayView = view;
+        currentOverlayWm = wm;
+    }
+}
