@@ -69,6 +69,8 @@ set(LOCAL_SRC_FILES
         Main.cpp
         Menu/ImGui.cpp
         Menu/Theme.cpp
+        Menu/AnimatedBg.cpp
+        Menu/Icons.cpp
         Tool/Keyboard.cpp
         Tool/Tool.cpp
         Tool/Util.cpp

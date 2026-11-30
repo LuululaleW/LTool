@@ -1,26 +1,29 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
+# Libtool 1.0-dev — R8/ProGuard rules (gap-audit B4, 30 Nov 2026).
 #
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# minifyEnabled=true on release, but proguardFiles was never wired in
+# build.gradle, so the old rules file (default template + a stale keep
+# for com.android.support.MainActivity, wrong package) was dead.
+# Everything below is called from native C++ via GetStaticMethodID or
+# from the Android framework — R8 cannot see those calls, so without
+# these keeps the release build silently strips/renames them and the
+# feature fails with no error (Copy/Export, pickers, API-key bridge).
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
+# All Java entry points called from native code or the framework.
+-keep class imgui.il2cpp.tool.MainActivity { *; }
+-keep class imgui.il2cpp.tool.NativeMethods { *; }
+-keep class imgui.il2cpp.tool.AiAgentConfig { *; }
+-keep class imgui.il2cpp.tool.AgentsMdPicker { *; }
+-keep class imgui.il2cpp.tool.LuaScriptPicker { *; }
+-keep class imgui.il2cpp.tool.ClipboardHelper { *; }
+-keep class imgui.il2cpp.tool.OpencodeInstaller { *; }
+-keep class imgui.il2cpp.tool.GlViewWrapper { *; }
+-keep class imgui.il2cpp.tool.SurfaceViewWrapper { *; }
 
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
-#-dontobfuscate
--keepclassmembers class ** {
-   public static void Start (***);
+# Native method declarations (implemented in C++ via JNI).
+-keepclasseswithmembernames class * {
+    native <methods>;
 }
--keep public class com.android.support.MainActivity
+
+# Keep line numbers for release stack traces (cheap, useful).
+-keepattributes SourceFile,LineNumberTable
+-renamesourcefileattribute SourceFile
