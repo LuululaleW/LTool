@@ -42,7 +42,15 @@ class Patcher
 
     std::vector<uint8_t> patch();
 
+    // AUDIT (30 Nov 2026): patch() used to memcpy() into target unchecked.
+    // IsValid() is false when the Patcher was built from a null method /
+    // null methodPointer or asmjit failed to initialise — patch() then
+    // refuses to write and returns an empty vector instead of crashing.
+    bool IsValid() const { return valid; }
+    void *Target() const { return target; }
+
   private:
+    bool valid = false;
     asmjit::CodeHolder code;
 #ifdef __aarch64__
     asmjit::a64::Assembler assembler;

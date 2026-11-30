@@ -7,6 +7,24 @@
 #include <future>
 #include <set>
 #include <span>
+#include <sys/mman.h>
+#include <unistd.h>
+
+// AUDIT (Unity crash-hardening, 30 Nov 2026): several places read raw bytes
+// from a MethodInfo::methodPointer (hook install, hex dump). A bogus or
+// unmapped pointer (stripped build, method without code) segfaults on the
+// read. msync() probes the mapping without touching the bytes.
+static bool IsMemoryReadable(const void *addr, size_t length)
+{
+    if (!addr || length == 0)
+        return false;
+    const uintptr_t pageSize = (uintptr_t)sysconf(_SC_PAGESIZE);
+    if (pageSize == 0)
+        return false;
+    const uintptr_t start = (uintptr_t)addr & ~(pageSize - 1);
+    const uintptr_t end = ((uintptr_t)addr + length + pageSize - 1) & ~(pageSize - 1);
+    return msync((void *)start, end - start, MS_ASYNC) == 0;
+}
 
 // __attribute__((visibility("default"))) float placeholder()
 // {
@@ -16,6 +34,13 @@
 extern ImVec2 initialScreenSize;
 extern std::unordered_map<void *, HookerData> hookerMap;
 extern std::mutex hookerMtx;
+
+// AUDIT: hookerHandler is defined in ClassesTab.cpp (#ifndef USE_FRIDA)
+// but never declared anywhere — the no-Frida build of Tool.cpp failed to
+// compile on this reference. Declared here so the Dobby path builds.
+#ifndef USE_FRIDA
+void hookerHandler(void *address, DobbyRegisterContext *ctx);
+#endif
 
 std::vector<Il2CppImage *> g_Images;
 
@@ -140,6 +165,10 @@ namespace Tool
 
     ClassesTab &GetFirstTab()
     {
+        // AUDIT: classesTabs[0] on an empty vector is UB. callers (Tracer
+        // tab) assume a tab always exists.
+        if (classesTabs.empty())
+            return OpenNewTab();
         return classesTabs[0];
     }
 
@@ -159,6 +188,8 @@ namespace Tool
     ClassesTab &OpenNewTabFromClass(Il2CppClass *klass)
     {
         auto &tab = OpenNewTab();
+        if (!klass)
+            return tab;
         tab.filter = klass->getFullName();
         tab.selectedImage = klass->getImage();
         tab.FilterClasses(tab.filter);
@@ -167,12 +198,25 @@ namespace Tool
 
     void Init(Il2CppImage *image, std::vector<Il2CppImage *> images)
     {
+        (void)image;
         ConfigInit();
         InitScreenSize();
-        g_Images = images;
+        // AUDIT: GetImages() can contain null entries (assembly without an
+        // image); strcmp on a null getName() crashed the sort comparator.
+        g_Images.clear();
+        for (auto *img : images)
+        {
+            if (img)
+                g_Images.push_back(img);
+        }
+        auto safeName = [](Il2CppImage *img) -> const char *
+        {
+            const char *n = img ? img->getName() : nullptr;
+            return n ? n : "";
+        };
         std::sort(g_Images.begin(), g_Images.end(),
-                  [](Il2CppImage *img1, Il2CppImage *img2)
-                  { return std::strcmp(img1->getName(), img2->getName()) < 0; });
+                  [&safeName](Il2CppImage *img1, Il2CppImage *img2)
+                  { return std::strcmp(safeName(img1), safeName(img2)) < 0; });
         classesTabs.reserve(32);
         if (classesTabs.empty())
             OpenNewTab();
@@ -253,8 +297,10 @@ namespace Tool
         {
 
             static char outFile[256];
-            sprintf(outFile, "%s/%s_%s.cs", Il2cpp::getDataPath().c_str(), Il2cpp::getPackageName().c_str(),
-                    Il2cpp::getGameVersion().c_str());
+            // AUDIT: sprintf could overflow outFile when the data path /
+            // package / version strings are long. snprintf truncates safely.
+            snprintf(outFile, sizeof(outFile), "%s/%s_%s.cs", Il2cpp::getDataPath().c_str(),
+                     Il2cpp::getPackageName().c_str(), Il2cpp::getGameVersion().c_str());
             static bool dumped = false;
             static std::future<void> dump =
                 std::async(std::launch::async,
@@ -294,6 +340,8 @@ namespace Tool
         static Il2CppObject *cam = []()
         {
             auto Camera = Il2cpp::FindClass("UnityEngine.Camera");
+            if (!Camera)
+                return (Il2CppObject *)nullptr;
             auto cam = Camera->invoke_static_method<Il2CppObject *>("get_current");
             LOGPTR(cam);
             return cam;
@@ -301,9 +349,21 @@ namespace Tool
         static MethodInfo *WorldToScreenPoint = []()
         {
             // public UnityEngine.Vector3 WorldToScreenPoint(UnityEngine.Vector3 position); // 0x28c04bc
-            auto M = cam->klass->getMethods("WorldToScreenPoint")[1];
+            // AUDIT: cam may be null (no Camera class / get_current missing)
+            // and getMethods("WorldToScreenPoint") may return fewer than 2
+            // overloads — the old [1] index was unchecked (UB -> crash).
+            if (!cam || !cam->klass)
+                return (MethodInfo *)nullptr;
+            auto methods = cam->klass->getMethods("WorldToScreenPoint");
+            if (methods.size() < 2)
+            {
+                LOGE("GameObjects: WorldToScreenPoint overload not found (%zu methods)", methods.size());
+                return (MethodInfo *)nullptr;
+            }
+            auto M = methods[1];
             LOGPTR(M);
-            LOGPTR(M->methodPointer);
+            if (M)
+                LOGPTR(M->methodPointer);
             return M;
         }();
 
@@ -311,9 +371,20 @@ namespace Tool
         {
             // private static System.Boolean IsNativeObjectAlive(UnityEngine.Object o); // 0x28c8058
             auto UnityObject = Il2cpp::FindClass("UnityEngine.Object");
+            if (!UnityObject)
+                return (MethodInfo *)nullptr;
             return UnityObject->getMethod("IsNativeObjectAlive");
         }();
 
+        // AUDIT: without a camera / WTS / IsAlive the loop below dereferenced
+        // null MethodInfos on every frame. Show the count and stop here.
+        if (!cam || !WorldToScreenPoint || !WorldToScreenPoint->methodPointer || !IsNativeObjectAlive ||
+            !IsNativeObjectAlive->methodPointer)
+        {
+            ImGui::Text("GameObjects %zu (ESP unavailable: Camera/WorldToScreenPoint not found in this game)",
+                        GameObjects.size());
+            return;
+        }
         ImGui::Text("GameObjects %zu", GameObjects.size());
         // if (ImGui::Button("CC"))
         // {
@@ -338,16 +409,20 @@ namespace Tool
         static auto center = ImVec2(ImGui::GetIO().DisplaySize.x / 2, ImGui::GetIO().DisplaySize.y / 2);
         for (auto go : GameObjects)
         {
-            static bool (*IsAlive)(void *) = (decltype(IsAlive))IsNativeObjectAlive->methodPointer;
-            // if (!IsAlive(go))
-            // {
-            //     continue;
-            // }
+            if (!go)
+                continue;
+            // AUDIT: the old code took IsNativeObjectAlive->methodPointer into
+            // a raw function pointer BEFORE the null check above existed, and
+            // called transform->invoke_method on a possibly-null transform
+            // (destroyed GameObject) — both crashed. invoke_method is now
+            // null-safe, but a null transform still means "skip this object".
             if (IsNativeObjectAlive->invoke_static<bool>(go) == false)
             {
                 continue;
             }
             auto transform = go->invoke_method<Il2CppObject *>("get_transform");
+            if (!transform)
+                continue;
             auto position = transform->invoke_method<Vec3>("get_position");
             // LOGD("%.2f %.2f %.2f", position.x, position.y, position.z);
             auto screen = WorldToScreenPoint->invoke_static<Vec3>(cam, position);
@@ -367,6 +442,14 @@ namespace Tool
     // 1 = On
     bool ToggleHooker(MethodInfo *method, int state)
     {
+        // AUDIT: method / methodPointer were dereferenced unchecked (oMap
+        // lookup, printHex read, DobbyInstrument). A method without code
+        // (abstract / uninflated generic) crashed the hook toggle.
+        if (!method || !method->methodPointer)
+        {
+            LOGE("ToggleHooker: null method or methodPointer");
+            return false;
+        }
         bool patched = ClassesTab::oMap[method].bytes.empty() == false;
         if (patched)
         {
@@ -379,6 +462,11 @@ namespace Tool
             if (row < 1)
             {
                 row = 1;
+            }
+            if (!IsMemoryReadable(ptr, (size_t)row * 16))
+            {
+                LOGE("printHex: address %p not readable, skipping", ptr);
+                return;
             }
             for (int i = 0; i < row; i++)
             {
@@ -394,10 +482,19 @@ namespace Tool
         auto it = hookerMap.find(method->methodPointer);
         bool hooked = it != hookerMap.end();
 #ifndef USE_FRIDA
-        auto EnableHookerDobby = [&method]
+        // AUDIT: this branch used to assign the undefined EnableHookerFrida /
+        // DisableHookerFrida and its lambdas returned void where ToggleHooker
+        // expects bool — a build without USE_FRIDA never compiled. Fixed to
+        // use the Dobby lambdas and report success/failure.
+        auto EnableHookerDobby = [&method]() -> bool
         {
             LOGD("%s", method->getName());
             printHex(method->methodPointer);
+            if (!IsMemoryReadable(method->methodPointer, 8))
+            {
+                LOGE("EnableHooker: method code at %p not readable, refusing to hook", method->methodPointer);
+                return false;
+            }
             std::span<uint8_t> originalBytes((uint8_t *)method->methodPointer, (uint8_t *)method->methodPointer + 8);
     #ifdef __aarch64__
             constexpr std::array<uint8_t, 4> ret = {0xC0, 0x03, 0x5F, 0xD6};
@@ -412,12 +509,14 @@ namespace Tool
                 dobby_enable_near_branch_trampoline();
             }
             // 1E FF 2F E1 = bx lr
+            bool ok = false;
             if (DobbyInstrument((void *)method->methodPointer, hookerHandler) == 0)
             {
                 printHex(method->methodPointer);
                 std::lock_guard guard(hookerMtx);
                 hookerMap[method->methodPointer].hitCount = 0;
                 hookerMap[method->methodPointer].method = method;
+                ok = true;
             }
             else
             {
@@ -428,28 +527,36 @@ namespace Tool
             {
                 dobby_disable_near_branch_trampoline();
             }
+            return ok;
         };
 
-        auto DisableHookerDobby = [&method]
+        auto DisableHookerDobby = [&method]() -> bool
         {
             if (DobbyDestroy(method->methodPointer) == 0)
             {
                 std::lock_guard guard(hookerMtx);
                 hookerMap.erase(method->methodPointer);
+                return true;
             }
             else
             {
                 LOGE("Failed to restore %s", method->getName());
+                return false;
             }
         };
-        auto EnableHooker = EnableHookerFrida;
-        auto DisableHooker = DisableHookerFrida;
+        auto EnableHooker = EnableHookerDobby;
+        auto DisableHooker = DisableHookerDobby;
 #else
         auto EnableHookerFrida = [&method]()
         {
             bool result = true;
             LOGD("%s", method->getName());
             printHex(method->methodPointer);
+            if (!IsMemoryReadable(method->methodPointer, 8))
+            {
+                LOGE("EnableHooker: method code at %p not readable, refusing to hook", method->methodPointer);
+                return false;
+            }
             std::span<uint8_t> originalBytes((uint8_t *)method->methodPointer, (uint8_t *)method->methodPointer + 8);
     #ifdef __aarch64__
             constexpr std::array<uint8_t, 4> ret = {0xC0, 0x03, 0x5F, 0xD6};

@@ -15,15 +15,29 @@ using namespace asmjit;
     #define ASSERR(error) (error)
 #endif
 
-Patcher::Patcher(MethodInfo *method) : target{method->methodPointer}
+Patcher::Patcher(MethodInfo *method) : target{method ? method->methodPointer : nullptr}
 {
     using namespace asmjit;
+    // AUDIT: a null method (or one without code) used to leave target null
+    // and patch() memcpy'd into nullptr. Also asmjit::CodeHolder::init can
+    // fail — its error was ignored and assemble() then produced garbage.
+    if (!target)
+    {
+        LOGE("Patcher: null method or methodPointer, patcher invalid");
+        return;
+    }
 #ifdef __aarch64__
-    code.init(Environment(Arch::kAArch64));
+    Error err = code.init(Environment(Arch::kAArch64));
 #else
-    code.init(Environment(Arch::kARM));
+    Error err = code.init(Environment(Arch::kARM));
 #endif
+    if (err != kErrorOk)
+    {
+        LOGE("Patcher: asmjit CodeHolder::init failed: %s", DebugUtils::errorAsString(err));
+        return;
+    }
     code.attach(&assembler);
+    valid = true;
 }
 Error Patcher::ret()
 {
@@ -179,6 +193,11 @@ asmjit::Error Patcher::movPtr(void *value)
 std::vector<uint8_t> Patcher::assemble()
 {
     std::vector<uint8_t> bytes;
+    if (!valid)
+    {
+        LOGE("Patcher::assemble called on an invalid patcher");
+        return bytes;
+    }
     for (auto s : code.sections())
     {
         for (auto c : s->buffer())
@@ -192,11 +211,31 @@ std::vector<uint8_t> Patcher::assemble()
 
 std::vector<uint8_t> Patcher::patch()
 {
+    std::vector<uint8_t> empty;
+    if (!valid || !target)
+    {
+        LOGE("Patcher::patch refused: invalid patcher (null method?)");
+        return empty;
+    }
     std::vector<uint8_t> bytes = assemble();
+    if (bytes.empty())
+    {
+        LOGE("Patcher::patch refused: nothing assembled");
+        return empty;
+    }
 
+    // AUDIT: the old order read the original bytes BEFORE changing page
+    // protection (read from a possibly read-only/unmapped page -> SIGSEGV)
+    // and ignored ProtectAddr's result (memcpy into a still-read-only page
+    // -> SIGSEGV). Now: protect first, check the result, then read + write.
     auto rawBytes = bytes.data();
     auto protect = KittyMemory::ProtectAddr(target, bytes.size(), PROT_READ | PROT_WRITE | PROT_EXEC);
     LOGINT(protect);
+    if (!protect)
+    {
+        LOGE("Patcher::patch refused: cannot change protection of %p (%zu bytes)", target, bytes.size());
+        return empty;
+    }
 
     std::vector<uint8_t> originalBytes((uint8_t *)target, (uint8_t *)target + bytes.size());
     for (auto b : originalBytes)
