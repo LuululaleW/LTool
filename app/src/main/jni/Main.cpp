@@ -1,15 +1,20 @@
 #include <jni.h>     // for JNI_ERR, JNIEnv, jclass, JNINativeM...
 #include <pthread.h> // for pthread_create
 #include <atomic>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include <unistd.h>              // for sleep
 #include "Il2cpp/Il2cpp.h"       // for EnsureAttached, Init
 #include "Il2cpp/il2cpp-class.h" // for Il2CppImage, Il2CppObject
 #include "Includes/Logger.h"     // for LOGD, LOGI
 #include "Includes/Utils.h"      // for isGameLibLoaded, isLibraryLoaded
 #include "Includes/obfuscate.h"  // for make_obfuscator, OBFUSCATE
+#include "Menu/AnimatedBg.h"
+#include "Menu/Icons.h"
 #include "Menu/ImGui.h"
 #include "Menu/Theme.h"
 #include "Tool/AiAgent.h"
@@ -40,6 +45,9 @@ void logcatJson(nlohmann::ordered_json &json)
 
 template <typename T>
 void ConfigSet(const char *key, T value);
+
+template <typename T>
+T ConfigGet(const char *key, T defaultValue);
 
 // Target lib here
 #define targetLibName OBFUSCATE("libil2cpp.so")
@@ -128,6 +136,23 @@ static void RestartOverlayViaJava()
 static std::string g_opencodeInstallStatus;
 static std::mutex g_opencodeInstallStatusMtx;
 
+// Last .lua file picked via SAF (LuaScriptPicker, gap-audit A3) —
+// read by the Lua tab next frame via TakePickedLuaPath().
+static std::string g_pickedLuaPath;
+static std::mutex g_pickedLuaPathMtx;
+static void SetPickedLuaPath(const std::string &p)
+{
+    std::lock_guard<std::mutex> lock(g_pickedLuaPathMtx);
+    g_pickedLuaPath = p;
+}
+static std::string TakePickedLuaPath()
+{
+    std::lock_guard<std::mutex> lock(g_pickedLuaPathMtx);
+    std::string p = g_pickedLuaPath;
+    g_pickedLuaPath.clear();
+    return p;
+}
+
 std::string Demo::GetOpencodeInstallStatus()
 {
     std::lock_guard<std::mutex> lock(g_opencodeInstallStatusMtx);
@@ -149,6 +174,204 @@ bool Demo::InstallOpencodeViaJava()
     return true;
 }
 
+// ---- AiAgent API-key + picker bridge (AiAgent::SaveApiKeyToJava etc.)
+// AiAgentConfig is NOT MainActivity, so this mirrors WithMainActivity
+// with the class name swapped. No-ops when injected (no Activity).
+template <typename F>
+static void WithAiAgentConfig(const char *method, const char *sig, F &&invoke)
+{
+    if (!g_javaVm || !g_activityRef)
+        return;
+    JNIEnv *env = nullptr;
+    bool attached = false;
+    if (g_javaVm->GetEnv((void **)&env, JNI_VERSION_1_6) != JNI_OK)
+    {
+        if (g_javaVm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env)
+            return;
+        attached = true;
+    }
+    jclass cls = env->FindClass("imgui/il2cpp/tool/AiAgentConfig");
+    if (cls)
+    {
+        jmethodID mid = env->GetStaticMethodID(cls, method, sig);
+        if (mid)
+        {
+            invoke(env, cls, mid);
+            if (env->ExceptionCheck())
+                env->ExceptionClear();
+        }
+        env->DeleteLocalRef((jobject)cls);
+    }
+    if (attached)
+        g_javaVm->DetachCurrentThread();
+}
+
+void AiAgent::SaveProviderApiKeyToJava(const std::string &providerName, const std::string &apiKey)
+{
+    WithAiAgentConfig("setProviderApiKeyFromNative", "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)V",
+                      [&providerName, &apiKey](JNIEnv *env, jclass cls, jmethodID mid) {
+                          jstring jname = env->NewStringUTF(providerName.c_str());
+                          jstring jkey = env->NewStringUTF(apiKey.c_str());
+                          if (jname && jkey)
+                              env->CallStaticVoidMethod(cls, mid, g_activityRef, jname, jkey);
+                          if (jname) env->DeleteLocalRef(jname);
+                          if (jkey) env->DeleteLocalRef(jkey);
+                      });
+}
+
+bool AiAgent::HasProviderApiKeyInJava(const std::string &providerName)
+{
+    bool has = false;
+    WithAiAgentConfig("hasProviderApiKeyFromNative", "(Landroid/content/Context;Ljava/lang/String;)Z",
+                      [&providerName, &has](JNIEnv *env, jclass cls, jmethodID mid) {
+                          jstring jname = env->NewStringUTF(providerName.c_str());
+                          if (jname)
+                          {
+                              has = env->CallStaticBooleanMethod(cls, mid, g_activityRef, jname) == JNI_TRUE;
+                              env->DeleteLocalRef(jname);
+                          }
+                      });
+    return has;
+}
+
+std::string AiAgent::GetProviderApiKeyFromJava(const std::string &providerName)
+{
+    std::string key;
+    WithAiAgentConfig("getProviderApiKeyFromNative", "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;",
+                      [&providerName, &key](JNIEnv *env, jclass cls, jmethodID mid) {
+                          jstring jname = env->NewStringUTF(providerName.c_str());
+                          if (!jname)
+                              return;
+                          auto jkey = (jstring)env->CallStaticObjectMethod(cls, mid, g_activityRef, jname);
+                          env->DeleteLocalRef(jname);
+                          if (!jkey)
+                              return;
+                          const char *s = env->GetStringUTFChars(jkey, nullptr);
+                          if (s)
+                          {
+                              key = s;
+                              env->ReleaseStringUTFChars(jkey, s);
+                          }
+                          env->DeleteLocalRef(jkey);
+                      });
+    return key; // in-memory only; caller must never log or store it
+}
+
+void AiAgent::DeleteProviderApiKeyInJava(const std::string &providerName)
+{
+    WithAiAgentConfig("clearProviderApiKeyFromNative", "(Landroid/content/Context;Ljava/lang/String;)V",
+                      [&providerName](JNIEnv *env, jclass cls, jmethodID mid) {
+                          jstring jname = env->NewStringUTF(providerName.c_str());
+                          if (jname)
+                          {
+                              env->CallStaticVoidMethod(cls, mid, g_activityRef, jname);
+                              env->DeleteLocalRef(jname);
+                          }
+                      });
+}
+
+// Launch the SAF AGENTS.md picker (AiAgent::PickAgentsMdViaJava).
+// Reuses WithMainActivity (MainActivity.pickAgentsMd, snippet 4.3).
+bool AiAgent::PickAgentsMdViaJava()
+{
+    if (!g_javaVm || !g_activityRef)
+        return false;
+    WithMainActivity("pickAgentsMd", "(Landroid/content/Context;)V",
+                     [](JNIEnv *env, jclass cls, jmethodID mid) {
+                         env->CallStaticVoidMethod(cls, mid, g_activityRef);
+                     });
+    return true;
+}
+
+// Opencode binary path from Java SharedPreferences (gap-audit B2):
+// the installer saves it via AiAgentConfig.setOpencodePath; native
+// reads it live so a successful install is visible immediately.
+std::string AiAgent::GetOpencodePathFromJava()
+{
+    std::string path;
+    WithAiAgentConfig("getOpencodePathFromNative", "(Landroid/content/Context;)Ljava/lang/String;",
+                      [&path](JNIEnv *env, jclass cls, jmethodID mid) {
+                          auto jpath = (jstring)env->CallStaticObjectMethod(cls, mid, g_activityRef);
+                          if (!jpath)
+                              return;
+                          const char *s = env->GetStringUTFChars(jpath, nullptr);
+                          if (s)
+                          {
+                              path = s;
+                              env->ReleaseStringUTFChars(jpath, s);
+                          }
+                          env->DeleteLocalRef(jpath);
+                      });
+    return path;
+}
+
+// Native HTTP client via the Java bridge (gap-audit A1): real
+// GET/POST through HttpURLConnection (AiAgentConfig). "" = bridge
+// unavailable (injected mode) or request threw — callers fall back
+// to the curl command. "HTTP_<code>: ..." = server answered with
+// an error status (returned by Java, passed through untouched).
+static std::string HttpViaJava(const char *method, const char *sig, const std::string &url,
+                               const std::string &apiKey, const std::string *jsonBody)
+{
+    std::string out;
+    WithAiAgentConfig(method, sig, [&out, &url, &apiKey, jsonBody](JNIEnv *env, jclass cls, jmethodID mid) {
+        jstring jurl = env->NewStringUTF(url.c_str());
+        jstring jkey = env->NewStringUTF(apiKey.c_str());
+        jstring jbody = jsonBody ? env->NewStringUTF(jsonBody->c_str()) : nullptr;
+        if (!jurl || !jkey || (jsonBody && !jbody))
+        {
+            if (jurl) env->DeleteLocalRef(jurl);
+            if (jkey) env->DeleteLocalRef(jkey);
+            if (jbody) env->DeleteLocalRef(jbody);
+            return;
+        }
+        jstring jret;
+        if (jsonBody)
+            jret = (jstring)env->CallStaticObjectMethod(cls, mid, g_activityRef, jurl, jkey, jbody);
+        else
+            jret = (jstring)env->CallStaticObjectMethod(cls, mid, g_activityRef, jurl, jkey);
+        env->DeleteLocalRef(jurl);
+        env->DeleteLocalRef(jkey);
+        if (jbody) env->DeleteLocalRef(jbody);
+        if (!jret)
+            return; // null = request threw -> caller falls back
+        const char *s = env->GetStringUTFChars(jret, nullptr);
+        if (s)
+        {
+            out = s;
+            env->ReleaseStringUTFChars(jret, s);
+        }
+        env->DeleteLocalRef(jret);
+    });
+    return out;
+}
+
+std::string AiAgent::HttpGet(const std::string &url, const std::string &apiKey)
+{
+    return HttpViaJava("httpGetFromNative",
+                       "(Landroid/content/Context;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+                       url, apiKey, nullptr);
+}
+
+// (HttpPostJson DIHAPUS 30 Nov 12:xx WIB — tidak ada lagi chat custom
+// langsung /chat/completions; opencode yang menjalankan semuanya.
+// httpPostJsonFromNative di AiAgentConfig.java juga dihapus.)
+
+// Launch the SAF .lua script picker (gap-audit A3).
+// Reuses WithMainActivity (MainActivity.pickLuaScript). The picked
+// path comes back via LuaScriptPicker.setLuaScriptPath (JNI) and is
+// read by the Lua tab via TakePickedLuaPath().
+static bool LuaScriptPickerViaJava()
+{
+    if (!g_javaVm || !g_activityRef)
+        return false;
+    WithMainActivity("pickLuaScript", "(Landroid/content/Context;)V",
+                     [](JNIEnv *env, jclass cls, jmethodID mid) {
+                         env->CallStaticVoidMethod(cls, mid, g_activityRef);
+                     });
+    return true;
+}
+
 bool doChangeScale = false;
 
 constexpr std::array<const char *, 7> possibleScale = {
@@ -158,7 +381,40 @@ constexpr std::array<float, 7> scaleFactors = {0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 
 
 ImGuiStyle initialStyle;
 
-const char *title = OBFUSCATE("IL2CPP Tool v0.9 By mIsmanXP @ Platinmods.com | Discord : @cat.ll");
+const char *title = OBFUSCATE("Libtool 1.0");
+
+// ---- Tab bar icons (REDESIGN §7) ----
+// Tab labels get leading spaces reserving room for the icon; the icon is
+// drawn over the tab header right after BeginTabItem (TabItemEx ItemAdds
+// the tab rect for every tab, selected or not — verified against vendored
+// imgui 1.90.2 imgui_widgets.cpp). Tabs scrolled out of view
+// (FittingPolicyScroll) are skipped via the window overlap check.
+static std::string TabLabelWithIconRoom(const char *label)
+{
+    float iconSize = ImGui::GetTextLineHeight();
+    float spaceW = ImGui::CalcTextSize(" ").x;
+    float need = iconSize + 4.0f; // icon + gap to the text
+    int n = spaceW > 0.0f ? (int)ceilf(need / spaceW) : 2;
+    if (n < 1) n = 1;
+    return std::string((size_t)n, ' ') + label;
+}
+
+static void DrawTabBarIcon(Icons::Tab tab)
+{
+    ImVec2 rmin = ImGui::GetItemRectMin();
+    ImVec2 rmax = ImGui::GetItemRectMax();
+    ImVec2 winPos = ImGui::GetWindowPos();
+    ImVec2 winSize = ImGui::GetWindowSize();
+    if (rmax.x < winPos.x || rmin.x > winPos.x + winSize.x)
+        return; // scrolled out of view
+    float size = ImGui::GetTextLineHeight();
+    float pad = ImGui::GetStyle().FramePadding.x;
+    ImVec2 pos(rmin.x + pad, rmin.y + (rmax.y - rmin.y - size) * 0.5f);
+    ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);
+    ImU32 accent = IM_COL32(255, 212, 121, 255); // gold detail (REDESIGN §7)
+    Icons::DrawTabIcon(tab, ImGui::GetWindowDrawList(), pos, size, col, accent);
+}
+
 void draw_thread()
 {
     static ImVec2 lastSize = ImVec2(0, 0);
@@ -237,14 +493,21 @@ void draw_thread()
     Keyboard::Update();
     if (Demo::IsDemoMode())
     {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.8f, 0.0f, 1.0f));
-        ImGui::Text("DEMO MODE — data contoh, bukan game (patch/call dinonaktifkan)");
-        ImGui::PopStyleColor();
+        // Pita emas DEMO MODE (REDESIGN §3): banner sendiri di bawah title
+        // bar, bukan teks panjang di konten.
+        ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.35f, 0.26f, 0.05f, 1.0f));
+        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.84f, 0.47f, 1.0f));
+        ImGui::BeginChild("demoBanner", ImVec2(0, 0), ImGuiChildFlags_AutoResizeY);
+        ImGui::Text("DEMO MODE — data contoh, bukan dari game · Patch/Call dinonaktifkan");
+        ImGui::EndChild();
+        ImGui::PopStyleColor(2);
     }
     static bool changeToToolsTab = false;
-    if (ImGui::BeginTabBar("mainTabber"))
+    if (ImGui::BeginTabBar("mainTabber", ImGuiTabBarFlags_FittingPolicyScroll))
     {
-        if (ImGui::BeginTabItem("Tools", nullptr, changeToToolsTab ? ImGuiTabItemFlags_SetSelected : 0))
+        bool toolsOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("Tools").c_str(), nullptr, changeToToolsTab ? ImGuiTabItemFlags_SetSelected : 0);
+        DrawTabBarIcon(Icons::Tab::Tools);
+        if (toolsOpen)
         {
             changeToToolsTab = false;
             if (ImGui::Checkbox("Fullscreen", &fullScreen))
@@ -265,7 +528,9 @@ void draw_thread()
 
         if (!hookerMap.empty())
         {
-            if (ImGui::BeginTabItem("Tracer"))
+            bool tracerOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("Tracer").c_str());
+            DrawTabBarIcon(Icons::Tab::Tracer);
+            if (tracerOpen)
             {
                 ImGui::Text("Traced method count : %zu", hookerMap.size());
                 std::vector<HookerData *> sortedHooker;
@@ -343,7 +608,9 @@ void draw_thread()
                 ImGui::EndTabItem();
             }
         }
-        if (ImGui::BeginTabItem("Dumper"))
+        bool dumperOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("Dumper").c_str());
+        DrawTabBarIcon(Icons::Tab::Dumper);
+        if (dumperOpen)
         {
             if (Demo::IsDemoMode())
                 ImGui::Text("Demo mode — dump butuh game sungguhan.");
@@ -351,7 +618,9 @@ void draw_thread()
                 Tool::Dumper();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("ESP"))
+        bool espOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("ESP").c_str());
+        DrawTabBarIcon(Icons::Tab::Esp);
+        if (espOpen)
         {
             if (Demo::IsDemoMode())
                 Demo::DrawEspSettings();
@@ -359,7 +628,9 @@ void draw_thread()
                 Esp::DrawSettings();
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Generator"))
+        bool generatorOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("Generator").c_str());
+        DrawTabBarIcon(Icons::Tab::Generator);
+        if (generatorOpen)
         {
             if (Demo::IsDemoMode())
             {
@@ -367,34 +638,77 @@ void draw_thread()
             }
             else
             {
-            // else: mode normal (game) — isi asli di bawah, indentasi lama dipertahankan.
+            // else: mode normal (game) — Generator v2 (REDESIGN §9.4):
+            // patch dari tab Tools OTOMATIS masuk (satu sumber
+            // ModMenuGenerator::Features()); tanpa checkbox — preview +
+            // Copy / Export saja. main.cpp mengikuti template LGLTeam
+            // yang BENAR (§8.3: GetFeatureList + Changes).
             static char projectName[64] = "MyModMenu";
-            static std::string outPath;
+            static std::string previewText, statusText;
+            static int luaTarget = 0; // 0 = Tool ini, 1 = Game Guardian
+            static int lastGen = 0;   // 1 = main.cpp, 2 = Lua
             ImGui::InputText("Project name", projectName, sizeof(projectName));
+            ImGui::SeparatorText("Patch dari Tools (otomatis)");
             ImGui::Text("Features: %zu", ModMenuGenerator::Features().size());
             for (auto &f : ModMenuGenerator::Features())
+                ImGui::BulletText("%s @ %s (%s = %s)", f.displayName.c_str(),
+                                  f.offsetHex.c_str(), f.resolvedKind.c_str(), f.patchValue.c_str());
+            ImGui::TextWrapped("Patch dikumpulkan dari tab Patcher (\"Add to Mod Menu\"). "
+                               "Tidak ada pilihan centang — semua patch masuk ke hasil generate.");
+            const char *targets[] = {"Tool ini (tool.*)", "Game Guardian (gg.*)"};
+            ImGui::Combo("Target script Lua", &luaTarget, targets, 2);
+            auto luaTgt = luaTarget == 1 ? ModMenuGenerator::LuaTarget::GameGuardian
+                                         : ModMenuGenerator::LuaTarget::Tool;
+            if (ImGui::Button("Generate main.cpp"))
             {
-                ImGui::BulletText("%s @ %s (%s)", f.displayName.c_str(),
-                                  f.offsetHex.c_str(), f.patchKind.c_str());
+                previewText = ModMenuGenerator::GenerateMainCpp(projectName);
+                lastGen = 1;
+                statusText = previewText.empty() ? "Belum ada fitur — tambah dulu dari tab Tools." : "main.cpp siap.";
             }
-            ImGui::TextWrapped("Features are collected from the Patcher tab "
-                               "(\"Add to Mod Menu\"). The generated main.cpp "
-                               "follows the LGLTeam Android-Mod-Menu template "
-                               "(GPL-3.0) and must be placed into a copy of "
-                               "that template to build.");
-            if (ImGui::Button("Generate main.cpp + patches.json"))
+            ImGui::SameLine();
+            if (ImGui::Button("Generate Lua Script"))
             {
-                if (ModMenuGenerator::SaveGenerated(projectName, outPath))
-                    LOGD("ModMenuGenerator: wrote %s", outPath.c_str());
+                previewText = LuaRunner::GenerateScriptFromPatches(projectName, luaTgt);
+                lastGen = 2;
+                statusText = previewText.empty() ? "Belum ada fitur — tambah dulu dari tab Tools." : "Script Lua siap.";
             }
-            if (!outPath.empty())
-                ImGui::TextWrapped("Saved: %s", outPath.c_str());
+            if (!previewText.empty())
+            {
+                ImGui::Separator();
+                ImGui::InputTextMultiline("##genPreview", previewText.data(), previewText.size() + 1,
+                                          ImVec2(-1, ImGui::GetContentRegionAvail().y * 0.6f),
+                                          ImGuiInputTextFlags_ReadOnly);
+                if (ImGui::Button("Copy"))
+                    statusText = ModMenuGenerator::CopyToClipboard(previewText)
+                        ? "Disalin ke clipboard." : "Copy gagal — buka aplikasi Libtool sendiri (butuh Java bridge).";
+                ImGui::SameLine();
+                if (ImGui::Button("Export"))
+                {
+                    std::string out; bool ok = false;
+                    if (lastGen == 1)
+                        ok = ModMenuGenerator::ExportText(std::string("ModMenu_") + projectName + "_main.cpp", previewText, out);
+                    else if (lastGen == 2)
+                        ok = LuaRunner::SaveGeneratedScript(projectName, out, luaTgt);
+                    statusText = ok ? ("Tersimpan: " + out) : "Export gagal.";
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Export semua (.cpp + .lua)"))
+                {
+                    std::string cpp, lua;
+                    statusText = ModMenuGenerator::ExportGenerated(projectName, cpp, lua)
+                        ? ("Tersimpan:\n" + cpp + "\n" + lua) : "Export gagal — belum ada fitur?";
+                }
+            }
             if (ImGui::Button("Clear features"))
                 ModMenuGenerator::Clear();
+            if (!statusText.empty())
+                ImGui::TextWrapped("%s", statusText.c_str());
             } // else (mode normal)
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Lua"))
+        bool luaOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("Lua").c_str());
+        DrawTabBarIcon(Icons::Tab::Lua);
+        if (luaOpen)
         {
             if (Demo::IsDemoMode())
             {
@@ -435,10 +749,92 @@ void draw_thread()
             if (ImGui::Button("Clear output", ImVec2(140, 0))) LuaRunner::ClearOutput();
             ImGui::Separator();
             ImGui::TextUnformatted(LuaRunner::GetOutputLog().c_str());
+            // --- Jalankan script jadi dari file (REDESIGN §9.3a) ---
+            // Path bisa ditulis manual ATAU dipilih lewat file picker
+            // SAF (pola AgentsMdPicker, gap-audit A3). Hasil pick masuk
+            // lewat JNI -> TakePickedLuaPath() di frame berikut.
+            static char luaFilePathBuf[512]{0};
+            {
+                std::string picked = TakePickedLuaPath();
+                if (!picked.empty())
+                    strncpy(luaFilePathBuf, picked.c_str(), sizeof(luaFilePathBuf) - 1);
+            }
+            ImGui::SeparatorText("Jalankan script dari file");
+            ImGui::InputText("Path file .lua", luaFilePathBuf, sizeof(luaFilePathBuf));
+            if (ImGui::Button("Pilih file .lua"))
+            {
+                if (!LuaScriptPickerViaJava())
+                    ImGui::TextDisabled("Picker hanya tersedia saat aplikasi Libtool berjalan sendiri.");
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Run file") && luaFilePathBuf[0] != '\0')
+            {
+                if (LuaRunner::RunFile(luaFilePathBuf))
+                    LuaRunner::Log(std::string("Run file OK: ") + luaFilePathBuf);
+            }
+            // --- Panel "Menu dari script" (tabel global `menu`) ---
+            if (LuaRunner::HasScriptMenu())
+            {
+                ImGui::SeparatorText("Menu dari script");
+                auto &menu = LuaRunner::GetScriptMenu();
+                for (size_t i = 0; i < menu.size(); i++)
+                {
+                    const auto &it = menu[i];
+                    if (it.type == "toggle")
+                    {
+                        bool v = it.value;
+                        if (ImGui::Checkbox(it.label.c_str(), &v))
+                            LuaRunner::ScriptMenuToggle(i, v);
+                    }
+                    else if (it.type == "button")
+                    {
+                        if (ImGui::Button(it.label.c_str()))
+                            LuaRunner::ScriptMenuPress(i);
+                    }
+                    else if (it.type == "slider")
+                    {
+                        float v = (float)it.sliderValue;
+                        if (ImGui::SliderFloat(it.label.c_str(), &v, (float)it.minValue, (float)it.maxValue))
+                            LuaRunner::ScriptMenuSlider(i, v);
+                    }
+                }
+            }
+            // --- Panel "Generate Script dari Patch Tools" (§9.3b) ---
+            ImGui::SeparatorText("Generate Script dari Patch Tools");
+            ImGui::Text("Patch: %zu (otomatis dari tab Tools)", ModMenuGenerator::Features().size());
+            static int genTarget = 0;
+            const char *genTargets[] = {"Tool ini (tool.*)", "Game Guardian (gg.*)"};
+            ImGui::Combo("Target", &genTarget, genTargets, 2);
+            static std::string genPreview, genStatus;
+            auto genTgt = genTarget == 1 ? ModMenuGenerator::LuaTarget::GameGuardian
+                                         : ModMenuGenerator::LuaTarget::Tool;
+            if (ImGui::Button("Generate Lua Script"))
+            {
+                genPreview = LuaRunner::GenerateScriptFromPatches("ModMenu", genTgt);
+                genStatus = genPreview.empty() ? "Belum ada fitur." : "Siap.";
+            }
+            if (!genPreview.empty())
+            {
+                ImGui::InputTextMultiline("##luaGenPreview", genPreview.data(), genPreview.size() + 1,
+                                          ImVec2(-1, 200), ImGuiInputTextFlags_ReadOnly);
+                if (ImGui::Button("Copy##luaGen"))
+                    genStatus = ModMenuGenerator::CopyToClipboard(genPreview) ? "Disalin." : "Copy gagal (butuh Java bridge).";
+                ImGui::SameLine();
+                if (ImGui::Button("Export##luaGen"))
+                {
+                    std::string out;
+                    genStatus = LuaRunner::SaveGeneratedScript("ModMenu", out, genTgt)
+                        ? ("Tersimpan: " + out) : "Export gagal.";
+                }
+            }
+            if (!genStatus.empty())
+                ImGui::TextWrapped("%s", genStatus.c_str());
             } // else (mode normal)
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("AI Agent"))
+        bool aiOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("AI Agent").c_str());
+        DrawTabBarIcon(Icons::Tab::AiAgent);
+        if (aiOpen)
         {
             if (Demo::IsDemoMode())
             {
@@ -448,13 +844,6 @@ void draw_thread()
             {
             // else: mode normal (game) — isi asli di bawah, indentasi lama dipertahankan.
             static AiAgent::Config cfg = AiAgent::LoadConfig();
-            static char baseUrlBuf[256]{0};
-            static bool urlLoaded = false;
-            if (!urlLoaded)
-            {
-                urlLoaded = true;
-                strncpy(baseUrlBuf, cfg.baseUrl.c_str(), sizeof(baseUrlBuf) - 1);
-            }
             static std::vector<AiAgent::ModelInfo> models;
             static int selectedModel = -1;
             static std::string aiResult;
@@ -492,40 +881,199 @@ void draw_thread()
                                        "dari tab AI Agent di aplikasi Libtool, lalu salin binary "
                                        "opencode ke folder data game (lihat DESIGN.md).");
             }
-            const char *providers[] = {"opencode (default)", "Custom OpenAI-compatible", "Local server"};
-            int kind = (int)cfg.kind;
-            if (ImGui::Combo("Provider", &kind, providers, 3))
+            // --- Your providers (koreksi user 30 Nov 12:02 WIB) ---
+            // Provider custom ditambah lewat dialog "Add a custom
+            // provider" (seperti screenshot OpenCode). Semuanya jalan
+            // lewat opencode — TIDAK ada chat custom langsung lagi.
+            // Provider ditulis ke opencode.json oleh SaveConfig, key
+            // masing-masing tersimpan di SharedPreferences Java.
+            ImGui::SeparatorText("Your providers");
+            static std::string pendingDelete; // nama provider yang menunggu klik hapus ke-2
+            for (size_t i = 0; i < cfg.providers.size(); i++)
             {
-                cfg.kind = (AiAgent::ProviderKind)kind;
-                AiAgent::SaveConfig(cfg);
-            }
-            if (cfg.kind != AiAgent::ProviderKind::Opencode)
-            {
-                if (ImGui::InputText("Base URL", baseUrlBuf, sizeof(baseUrlBuf)))
+                const AiAgent::CustomProvider &p = cfg.providers[i];
+                ImGui::PushID((int)i);
+                ImGui::Text("%s", p.name.c_str());
+                ImGui::SameLine();
+                ImGui::TextDisabled("(%s, %zu model%s)", AiAgent::ProviderTypeLabel(p.type),
+                                    p.models.size(), p.models.size() == 1 ? "" : "s");
+                // Key ter-mask: hanya 4 karakter terakhir, dibaca
+                // in-memory dari Java (tidak pernah ditulis ke file/log).
+                std::string keyTail;
+                bool hasKey = AiAgent::HasProviderApiKeyInJava(p.name);
+                if (hasKey)
                 {
-                    cfg.baseUrl = baseUrlBuf;
-                    AiAgent::SaveConfig(cfg);
+                    std::string k = AiAgent::GetProviderApiKeyFromJava(p.name);
+                    keyTail = k.size() > 4 ? "••••" + k.substr(k.size() - 4) : "••••";
                 }
-                ImGui::TextDisabled("API key is set in the Android settings (AiAgentConfig), never here.");
+                ImGui::SameLine();
+                ImGui::TextDisabled("key: %s", hasKey ? keyTail.c_str() : "not set");
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", p.baseUrl.c_str());
+                ImGui::SameLine();
+                if (pendingDelete == p.name)
+                {
+                    if (ImGui::Button("Confirm delete?"))
+                    {
+                        AiAgent::DeleteProviderApiKeyInJava(p.name);
+                        cfg.providers.erase(cfg.providers.begin() + (long)i);
+                        if (cfg.model.rfind(p.name + "/", 0) == 0)
+                            cfg.model.clear();
+                        AiAgent::SaveConfig(cfg);
+                        pendingDelete.clear();
+                    }
+                    ImGui::SameLine();
+                    if (ImGui::Button("Cancel"))
+                        pendingDelete.clear();
+                }
+                else if (ImGui::Button("Delete"))
+                {
+                    pendingDelete = p.name;
+                }
+                ImGui::PopID();
             }
+            if (cfg.providers.empty())
+                ImGui::TextDisabled("No custom providers yet.");
+            if (ImGui::Button("Add a custom provider"))
+                ImGui::OpenPopup("Add a custom provider");
+            // --- Dialog "Add a custom provider" ---
+            // State dialog hidup selama popup terbuka; dibersihkan saat
+            // Save / Cancel (termasuk buffer API key — jangan pernah
+            // membiarkan key mengendap di memori).
+            static char dlgName[128]{0};
+            static char dlgBaseUrl[256]{0};
+            static char dlgApiKey[256]{0};
+            static char dlgModelId[128]{0};
+            static int dlgType = 0; // 0 = OpenAI-compatible, 1 = Anthropic
+            static std::vector<std::string> dlgModels;
+            static std::string dlgError;
+            static std::string dlgFetchError;
+            if (ImGui::BeginPopupModal("Add a custom provider", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            {
+                ImGui::InputText("Name", dlgName, sizeof(dlgName));
+                const char *dlgTypes[] = {"OpenAI-compatible", "Anthropic"};
+                ImGui::Combo("Type", &dlgType, dlgTypes, 2);
+                ImGui::InputText("Base URL", dlgBaseUrl, sizeof(dlgBaseUrl));
+                ImGui::TextDisabled("Contoh: https://api.openai.com (tanpa /v1 — ditambah otomatis).");
+                ImGui::InputText("API key", dlgApiKey, sizeof(dlgApiKey), ImGuiInputTextFlags_Password);
+                ImGui::TextDisabled("Optional for local servers. Disimpan di SharedPreferences, bukan di file.");
+                ImGui::SeparatorText("Models");
+                if (ImGui::Button("Fetch from endpoint"))
+                {
+                    dlgFetchError.clear();
+                    std::vector<std::string> fetched =
+                        AiAgent::FetchModelsFromEndpoint(dlgBaseUrl, dlgApiKey);
+                    if (fetched.empty())
+                        dlgFetchError = AiAgent::LastDiscoverError();
+                    for (auto &id : fetched)
+                        if (std::find(dlgModels.begin(), dlgModels.end(), id) == dlgModels.end())
+                            dlgModels.push_back(id);
+                }
+                if (!dlgFetchError.empty())
+                    ImGui::TextWrapped("Fetch failed: %s", dlgFetchError.c_str());
+                ImGui::InputText("Model id", dlgModelId, sizeof(dlgModelId));
+                ImGui::SameLine();
+                if (ImGui::Button("+"))
+                {
+                    std::string id = dlgModelId;
+                    if (!id.empty() &&
+                        std::find(dlgModels.begin(), dlgModels.end(), id) == dlgModels.end())
+                    {
+                        dlgModels.push_back(id);
+                        dlgModelId[0] = '\0';
+                    }
+                }
+                for (size_t i = 0; i < dlgModels.size(); i++)
+                {
+                    ImGui::PushID((int)i);
+                    ImGui::Text("%s", dlgModels[i].c_str());
+                    ImGui::SameLine();
+                    if (ImGui::SmallButton("x"))
+                        dlgModels.erase(dlgModels.begin() + (long)i);
+                    ImGui::PopID();
+                }
+                if (dlgModels.empty())
+                    ImGui::TextDisabled("No models yet — fetch from endpoint or add an id manually.");
+                if (!dlgError.empty())
+                    ImGui::TextWrapped("Error: %s", dlgError.c_str());
+                if (ImGui::Button("Save"))
+                {
+                    std::string name = dlgName;
+                    std::string url = dlgBaseUrl;
+                    if (name.empty())
+                        dlgError = "Name tidak boleh kosong.";
+                    else if (AiAgent::FindProvider(cfg, name) != nullptr)
+                        dlgError = "Provider '" + name + "' sudah ada — pakai nama lain.";
+                    else if (url.empty())
+                        dlgError = "Base URL tidak boleh kosong.";
+                    else
+                    {
+                        AiAgent::CustomProvider p;
+                        p.name = name;
+                        p.type = dlgType == 1 ? AiAgent::ProviderType::Anthropic
+                                              : AiAgent::ProviderType::OpenAiCompatible;
+                        p.baseUrl = url;
+                        p.models = dlgModels;
+                        cfg.providers.push_back(p);
+                        if (dlgApiKey[0] != '\0')
+                            AiAgent::SaveProviderApiKeyToJava(name, dlgApiKey);
+                        AiAgent::SaveConfig(cfg); // sekaligus menulis opencode.json
+                        memset(dlgName, 0, sizeof(dlgName));
+                        memset(dlgBaseUrl, 0, sizeof(dlgBaseUrl));
+                        memset(dlgApiKey, 0, sizeof(dlgApiKey));
+                        memset(dlgModelId, 0, sizeof(dlgModelId));
+                        dlgModels.clear();
+                        dlgError.clear();
+                        dlgFetchError.clear();
+                        ImGui::CloseCurrentPopup();
+                    }
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel"))
+                {
+                    memset(dlgName, 0, sizeof(dlgName));
+                    memset(dlgBaseUrl, 0, sizeof(dlgBaseUrl));
+                    memset(dlgApiKey, 0, sizeof(dlgApiKey));
+                    memset(dlgModelId, 0, sizeof(dlgModelId));
+                    dlgModels.clear();
+                    dlgError.clear();
+                    dlgFetchError.clear();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::Separator();
             if (ImGui::Button("Discover Models"))
             {
-                // TODO: ambil apiKey in-memory dari AiAgentConfig via JNI
-                // dan panggil overload DiscoverModels(cfg, apiKey). Tanpa
-                // JNI bridge, panggil DiscoverModels(cfg) — custom/local
-                // tanpa key hanya jalan bila server tidak butuh auth.
+                // Model dari opencode + opencode.json + tiap provider
+                // custom ("<provider>/<model>"). Key provider dibaca
+                // in-memory oleh DiscoverModels — tidak pernah ke file/log.
                 models = AiAgent::DiscoverModels(cfg);
                 if (!models.empty()) selectedModel = 0;
                 aiDiscoverError = AiAgent::LastDiscoverError();
                 if (!aiDiscoverError.empty()) LOGE("DiscoverModels: %s", aiDiscoverError.c_str());
             }
+            if (!aiDiscoverError.empty())
+                ImGui::TextWrapped("Discover error: %s", aiDiscoverError.c_str());
+            // Model: pilih dari hasil Discover ATAU ketik langsung.
+            static char modelBuf[256]{0};
+            static bool modelLoaded = false;
+            if (!modelLoaded)
+            {
+                modelLoaded = true;
+                strncpy(modelBuf, cfg.model.c_str(), sizeof(modelBuf) - 1);
+            }
             if (!models.empty())
             {
                 std::vector<const char *> labels;
-                for (auto &m : models) labels.push_back(m.id.c_str());
+                for (auto &m : models)
+                    labels.push_back(m.id.c_str());
+                if (selectedModel < 0 || selectedModel >= (int)models.size())
+                    selectedModel = 0;
                 if (ImGui::Combo("Model", &selectedModel, labels.data(), (int)labels.size()))
                 {
                     cfg.model = models[selectedModel].id;
+                    strncpy(modelBuf, cfg.model.c_str(), sizeof(modelBuf) - 1);
                     AiAgent::SaveConfig(cfg);
                 }
             }
@@ -533,27 +1081,38 @@ void draw_thread()
             {
                 ImGui::TextDisabled("No models yet — press Discover Models.");
             }
-            if (!aiDiscoverError.empty())
-                ImGui::TextWrapped("Discover error: %s", aiDiscoverError.c_str());
+            if (ImGui::InputText("Model (ketik)", modelBuf, sizeof(modelBuf)))
+            {
+                cfg.model = modelBuf;
+                AiAgent::SaveConfig(cfg);
+            }
+            ImGui::TextDisabled("Pilih dari Discover Models, atau ketik id model langsung (mis. HideAi/llama3.1).");
+            ImGui::Separator();
+            // Thinking (REDESIGN §9.2): Off / Low / Medium / High, default Medium.
+            const char *thinkingLevels[] = {"Off", "Low", "Medium", "High"};
+            int thinkingIdx = 2;
+            for (int i = 0; i < 4; i++)
+                if (cfg.thinking == thinkingLevels[i])
+                    thinkingIdx = i;
+            if (ImGui::Combo("Thinking", &thinkingIdx, thinkingLevels, 4))
+            {
+                cfg.thinking = thinkingLevels[thinkingIdx];
+                AiAgent::SaveConfig(cfg);
+            }
+            ImGui::TextDisabled("Reasoning effort — diteruskan sebagai --variant ke `opencode run` (Off = tanpa flag).");
             ImGui::Separator();
             ImGui::Text("AGENTS.md (opencode reads this automatically)");
-            static char agentsBuf[8192]{0};
-            static bool agentsLoaded = false;
-            if (!agentsLoaded)
+            ImGui::TextWrapped("File: %s", AiAgent::AgentsMdDisplayPath().c_str());
+            if (ImGui::Button("Pilih file agents.md"))
             {
-                agentsLoaded = true;
-                std::string a = AiAgent::LoadAgentsMd();
-                strncpy(agentsBuf, a.c_str(), sizeof(agentsBuf) - 1);
+                if (!AiAgent::PickAgentsMdViaJava())
+                    ImGui::TextDisabled("Picker hanya tersedia saat aplikasi Libtool berjalan sendiri.");
             }
-            ImGui::InputTextMultiline("##agentsMd", agentsBuf, sizeof(agentsBuf), ImVec2(-1, 200));
-            if (ImGui::Button("Save AGENTS.md")) AiAgent::SaveAgentsMd(agentsBuf);
-            ImGui::SameLine();
-            if (ImGui::Button("Reset to default"))
-            {
-                std::string d = AiAgent::DefaultAgentsMd();
-                strncpy(agentsBuf, d.c_str(), sizeof(agentsBuf) - 1);
-                AiAgent::SaveAgentsMd(d);
-            }
+            ImGui::Separator();
+            // (Collapse "Custom / Bebas" DIHAPUS 30 Nov 12:xx WIB —
+            // chat custom langsung + binary lokal dibatalkan oleh
+            // koreksi user 12:02 WIB; diganti seksi "Your providers"
+            // + dialog "Add a custom provider" di atas.)
             ImGui::Separator();
             ImGui::Text("Ask agent (headless run):");
             static char taskBuf[1024]{0};
@@ -575,10 +1134,16 @@ void draw_thread()
                 // getDataPath() sudah terisi di sini, jadi worker hanya membaca
                 // cache. (Lihat CODE-REVIEW.md.)
                 (void)Il2cpp::getDataPath();
-                // opencode membaca AGENTS.md dari disk (cwd = dataPath), sedangkan
-                // LoadAgentsMd() hanya fallback in-memory bila file belum ada —
-                // simpan dulu isi editor supaya agent sungguh mengikuti file itu.
-                AiAgent::SaveAgentsMd(agentsBuf);
+                // opencode membaca AGENTS.md dari disk (cwd = dataPath): salin
+                // file AGENTS.md yang dipilih via picker ke working dir, HANYA
+                // bila ada pick (tanpa pick, file default sudah ada di sana).
+                AiAgent::Config preRunCfg = AiAgent::LoadConfig();
+                if (!preRunCfg.agentsMdPath.empty())
+                    AiAgent::SaveAgentsMd(AiAgent::LoadAgentsMd());
+                // RunHeadless opencode-only: bila model terpilih dari
+                // provider custom, key provider itu dibaca in-memory
+                // di dalam RunHeadless dan diteruskan sebagai env
+                // LIBTOOL_AI_API_KEY — tidak pernah di-log/di-file.
                 std::thread([prompt, runCfg, runModel]() {
                     std::string out = AiAgent::RunHeadless(runCfg, prompt, runModel);
                     {
@@ -600,7 +1165,9 @@ void draw_thread()
             } // else (mode normal)
             ImGui::EndTabItem();
         }
-        if (ImGui::BeginTabItem("Settings"))
+        bool settingsOpen = ImGui::BeginTabItem(TabLabelWithIconRoom("Settings").c_str());
+        DrawTabBarIcon(Icons::Tab::Settings);
+        if (settingsOpen)
         {
             ImGui::Separator();
             ImGui::Text("Display");
@@ -649,47 +1216,124 @@ void draw_thread()
                 }
                 ImGui::EndCombo();
             }
-            // Demo: Tool::GetFirstTab() butuh classesTabs dari Tool::Init
-            // (tidak jalan tanpa game) — checkbox dimatikan di demo.
-            if (Demo::IsDemoMode())
-                ImGui::BeginDisabled();
-            bool split = Demo::IsDemoMode() ? false : Tool::GetFirstTab().splitLayout;
-            if (ImGui::Checkbox("Split layout (class list | detail)", &split))
+            // ---- Background & Warna (REDESIGN §10) — collapse, tertutup default ----
+            if (ImGui::CollapsingHeader("Background & Warna"))
             {
-                Tool::GetFirstTab().splitLayout = split;
-                Tool::ConfigSave();
+                if (ImGui::Checkbox("Animasi background", &AnimatedBg::g_config.enabled))
+                    if (!Demo::IsDemoMode()) ConfigSet("bgEnabled", AnimatedBg::g_config.enabled);
+
+                int bgStyleSel = (int)AnimatedBg::g_config.style;
+                if (ImGui::Combo("Style background", &bgStyleSel, AnimatedBg::kStyleNames, (int)AnimatedBg::Style::Count))
+                {
+                    AnimatedBg::g_config.style = (AnimatedBg::Style)bgStyleSel;
+                    AnimatedBg::Reset();
+                    if (!Demo::IsDemoMode()) ConfigSet("bgStyle", bgStyleSel);
+                }
+                int bgColorSel = (int)AnimatedBg::g_config.colorMode;
+                if (ImGui::Combo("Warna background", &bgColorSel, AnimatedBg::kColorModeNames, (int)AnimatedBg::ColorMode::Count))
+                {
+                    AnimatedBg::g_config.colorMode = (AnimatedBg::ColorMode)bgColorSel;
+                    if (!Demo::IsDemoMode()) ConfigSet("bgColorMode", bgColorSel);
+                }
+                int bgBorderSel = (int)AnimatedBg::g_config.border;
+                if (ImGui::Combo("Border jendela", &bgBorderSel, AnimatedBg::kBorderStyleNames, (int)AnimatedBg::BorderStyle::Count))
+                {
+                    AnimatedBg::g_config.border = (AnimatedBg::BorderStyle)bgBorderSel;
+                    if (!Demo::IsDemoMode()) ConfigSet("bgBorderStyle", bgBorderSel);
+                }
+                int bgSpeed = AnimatedBg::g_config.speed;
+                if (ImGui::SliderInt("Kecepatan", &bgSpeed, 1, 10))
+                {
+                    AnimatedBg::g_config.speed = bgSpeed;
+                    if (!Demo::IsDemoMode()) ConfigSet("bgSpeed", bgSpeed);
+                }
+                int bgDensity = AnimatedBg::g_config.density;
+                if (ImGui::SliderInt("Kepadatan", &bgDensity, 0, 100))
+                {
+                    AnimatedBg::g_config.density = bgDensity;
+                    AnimatedBg::Reset();
+                    if (!Demo::IsDemoMode()) ConfigSet("bgDensity", bgDensity);
+                }
+                int bgGlow = AnimatedBg::g_config.glow;
+                if (ImGui::SliderInt("Glow", &bgGlow, 0, 10))
+                {
+                    AnimatedBg::g_config.glow = bgGlow;
+                    if (!Demo::IsDemoMode()) ConfigSet("bgGlow", bgGlow);
+                }
+                int bgAlpha = AnimatedBg::g_config.bgAlpha;
+                if (ImGui::SliderInt("Opasitas background", &bgAlpha, 30, 100, "%d%%"))
+                {
+                    AnimatedBg::g_config.bgAlpha = bgAlpha;
+                    if (!Demo::IsDemoMode()) ConfigSet("bgAlpha", bgAlpha);
+                }
+                if (AnimatedBg::g_config.colorMode == AnimatedBg::ColorMode::Custom)
+                {
+                    // Session-only (tanpa persist); persist opsional sebagai int 0xRRGGBB key "bgCustomColor".
+                    ImVec4 cc = AnimatedBg::g_config.customColor;
+                    if (ImGui::ColorEdit3("Warna custom background", (float*)&cc))
+                        AnimatedBg::g_config.customColor = cc;
+                }
+
+                // Warna aksen + BG base — hanya saat preset Custom dipilih.
+                if (selectedTheme == (int)Theme::Preset::Custom)
+                {
+                    int accentIdx = 0;
+                    for (int i = 0; i < 10; i++)
+                        if (Theme::kAccentColorValues[i] == Theme::GetCustomAccent()) { accentIdx = i; break; }
+                    if (ImGui::Combo("Warna aksen", &accentIdx, Theme::kAccentColorNames, 10))
+                    {
+                        Theme::SetCustomAccent(Theme::kAccentColorValues[accentIdx]);
+                        if (!Demo::IsDemoMode()) ConfigSet("customAccent", (int)Theme::GetCustomAccent());
+                        doChangeTheme = true;
+                    }
+                    int bgBaseIdx = Theme::GetCustomBgBase();
+                    if (ImGui::Combo("Background dasar", &bgBaseIdx, Theme::kBgBaseNames, 4))
+                    {
+                        Theme::SetCustomBgBase(bgBaseIdx);
+                        if (!Demo::IsDemoMode()) ConfigSet("customBgBase", bgBaseIdx);
+                        doChangeTheme = true;
+                    }
+                }
+                else
+                {
+                    ImGui::TextDisabled("Warna aksen & background dasar bisa diubah setelah memilih preset Custom.");
+                }
             }
-            if (Demo::IsDemoMode())
-                ImGui::EndDisabled();
             ImGui::Separator();
-            ImGui::Text("Render Mode");
-            static const char *renderModeNames[] = {"EGL Hook", "Overlay GLSurfaceView", "SurfaceView EGL"};
-            int renderModeSel = (int)g_renderMode;
-            if (ImGui::Combo("Render Mode##Global", &renderModeSel, renderModeNames, 3))
+            // Render Mode di dalam collapse TERTUTUP secara default
+            // (REDESIGN §9.1 — Settings harus rapih; Split Layout dan
+            // Fullscreen sudah dihapus dari Settings karena sudah ada di
+            // tab Tools). Isi: tiga mode + catatan default.
+            if (ImGui::CollapsingHeader("Render Mode"))
             {
-                g_renderMode = (RenderMode)renderModeSel;
-                // Demo: jangan tulis tool_conf.json (butuh getDataPath).
-                // PushRenderModeToJava aman (hanya JNI, tanpa IL2CPP).
-                if (!Demo::IsDemoMode())
-                    ConfigSet("renderMode", renderModeSel);
-                PushRenderModeToJava(renderModeSel);
-                showRestartHint = true;
-            }
-            ImGui::TextWrapped("EGL Hook: injected into a game, draws inside the game. "
-                               "Overlay GLSurfaceView: own app window, most compatible. "
-                               "SurfaceView EGL: own app window with its own EGL thread and "
-                               "explicit pause/resume. A restart is needed to apply a new mode.");
-            if (ImGui::Button("Restart overlay", ImVec2(-1, 0)))
-            {
-                // Via JNI bridge bila Java app aktif; bila tidak (injected
-                // ke game), fallback ke instruksi restart manual di bawah.
-                RestartOverlayViaJava();
-                showRestartHint = true;
-            }
-            if (showRestartHint)
-            {
-                ImGui::TextWrapped("To apply the new render mode: close the app and open it "
-                                   "again, the overlay restarts on launch.");
+                static const char *renderModeNames[] = {"EGL Hook", "Overlay GLSurfaceView", "SurfaceView EGL"};
+                int renderModeSel = (int)g_renderMode;
+                if (ImGui::Combo("Render Mode##Global", &renderModeSel, renderModeNames, 3))
+                {
+                    g_renderMode = (RenderMode)renderModeSel;
+                    // Demo: jangan tulis tool_conf.json (butuh getDataPath).
+                    // PushRenderModeToJava aman (hanya JNI, tanpa IL2CPP).
+                    if (!Demo::IsDemoMode())
+                        ConfigSet("renderMode", renderModeSel);
+                    PushRenderModeToJava(renderModeSel);
+                    showRestartHint = true;
+                }
+                ImGui::TextWrapped("EGL Hook: injected into a game, draws inside the game. "
+                                   "Overlay GLSurfaceView: own app window, most compatible. "
+                                   "SurfaceView EGL: own app window with its own EGL thread and "
+                                   "explicit pause/resume. A restart is needed to apply a new mode.");
+                if (ImGui::Button("Restart overlay", ImVec2(-1, 0)))
+                {
+                    // Via JNI bridge bila Java app aktif; bila tidak (injected
+                    // ke game), fallback ke instruksi restart manual di bawah.
+                    RestartOverlayViaJava();
+                    showRestartHint = true;
+                }
+                if (showRestartHint)
+                {
+                    ImGui::TextWrapped("To apply the new render mode: close the app and open it "
+                                       "again, the overlay restarts on launch.");
+                }
             }
             ImGui::Checkbox("Enable if keyboard input is not being received", &Keyboard::check);
 #ifdef __DEBUG__
@@ -725,19 +1369,8 @@ void draw_thread()
             // Demo: tombol link memanggil Il2cpp::FindClass — disembunyikan di demo.
             if (!Demo::IsDemoMode())
             {
-            if (ImGui::Button("Updates and stuff : https://t.me/En_Xperience", ImVec2(-1, 0)))
-            {
-                auto Application = Il2cpp::FindClass("UnityEngine.Application");
-                auto OpenURL = Application->getMethod("OpenURL", 1);
-                if (OpenURL)
-                {
-                    OpenURL->invoke_static<void>(Il2cpp::NewString(OBFUSCATE("https://t.me/En_Xperience")));
-                }
-                else
-                {
-                    Keyboard::Open(OBFUSCATE("https://t.me/En_Xperience"), nullptr);
-                }
-            }
+            // Tombol link Telegram DIHAPUS (user 30 Nov 11:36 WIB: jangan
+            // tampilkan link Telegram di mana pun di menu Libtool).
             if (ImGui::Button("Youtube : https://www.youtube.com/@mIsmanXP", ImVec2(-1, 0)))
             {
                 auto Application = Il2cpp::FindClass("UnityEngine.Application");
@@ -800,6 +1433,31 @@ void draw_thread()
         Theme::Apply(ImGui::GetStyle(), (Theme::Preset)selectedTheme);
         initialStyle = ImGui::GetStyle();
         doChangeScale = true;
+    }
+
+    // Load pilihan background tersimpan — sekali saja, SETELAH blok
+    // doChangeTheme di atas (Apply me-reset g_config ke default preset;
+    // load di sini menimpa kembali pilihan user). Guard demo: ConfigGet
+    // menulis tool_conf.json (butuh getDataPath) — crash tanpa game.
+    static bool bgConfigLoaded = false;
+    if (!bgConfigLoaded)
+    {
+        bgConfigLoaded = true;
+        if (!Demo::IsDemoMode())
+        {
+            AnimatedBg::g_config.enabled = ConfigGet<bool>("bgEnabled", AnimatedBg::g_config.enabled);
+            int s = ConfigGet<int>("bgStyle", (int)AnimatedBg::g_config.style);
+            if (s >= 0 && s < (int)AnimatedBg::Style::Count) AnimatedBg::g_config.style = (AnimatedBg::Style)s;
+            int cm = ConfigGet<int>("bgColorMode", (int)AnimatedBg::g_config.colorMode);
+            if (cm >= 0 && cm < (int)AnimatedBg::ColorMode::Count) AnimatedBg::g_config.colorMode = (AnimatedBg::ColorMode)cm;
+            int bd = ConfigGet<int>("bgBorderStyle", (int)AnimatedBg::g_config.border);
+            if (bd >= 0 && bd < (int)AnimatedBg::BorderStyle::Count) AnimatedBg::g_config.border = (AnimatedBg::BorderStyle)bd;
+            AnimatedBg::g_config.speed = ConfigGet<int>("bgSpeed", AnimatedBg::g_config.speed);
+            AnimatedBg::g_config.density = ConfigGet<int>("bgDensity", AnimatedBg::g_config.density);
+            AnimatedBg::g_config.glow = ConfigGet<int>("bgGlow", AnimatedBg::g_config.glow);
+            AnimatedBg::g_config.bgAlpha = ConfigGet<int>("bgAlpha", AnimatedBg::g_config.bgAlpha);
+            AnimatedBg::Reset();
+        }
     }
 
     if (doChangeScale)
@@ -920,8 +1578,29 @@ void on_init()
     // (lib sudah dipastikan ada oleh tunggu terbatas di atas.)
     LOGI("%s has been loaded", (const char *)targetLibName);
 
-    Il2cpp::Init();
-    Il2cpp::EnsureAttached();
+    // UNITY-AUDIT §4.1 (30 Nov 2026): Il2cpp::Init() kini bool — false =
+    // game Mono / export kritis hilang / VM timeout. Jangan lanjut:
+    // semua Il2cpp::* di bawah akan gagal. Masuk demo mode seperti
+    // bila lib tidak ditemukan (menu tetap tampil, data contoh).
+    if (!Il2cpp::Init())
+    {
+        LOGE("Il2cpp::Init failed (%d exports missing) — entering DEMO MODE",
+             Il2cpp::MissingApiCount());
+        Demo::SetDemoMode(true);
+        initialStyle = ImGui::GetStyle();
+        doChangeTheme = true;
+        doChangeScale = true;
+        return;
+    }
+    if (!Il2cpp::EnsureAttached())
+    {
+        LOGE("EnsureAttached failed — entering DEMO MODE");
+        Demo::SetDemoMode(true);
+        initialStyle = ImGui::GetStyle();
+        doChangeTheme = true;
+        doChangeScale = true;
+        return;
+    }
 
     Keyboard::Init();
 
@@ -939,6 +1618,9 @@ void on_init()
         selectedTheme = 0;
         ConfigSet("themePreset", selectedTheme);
     }
+    // Pilihan Custom (dipakai Theme::Apply) — hanya di sini, sebelum Apply.
+    Theme::SetCustomAccent((uint32_t)ConfigGet<int>("customAccent", (int)Theme::GetCustomAccent()));
+    Theme::SetCustomBgBase(ConfigGet<int>("customBgBase", Theme::GetCustomBgBase()));
     doChangeTheme = true;
     // Default render mode keeps the old behaviour per launch path:
     // EGL hook when injected into a game, overlay when running in the Java app.
@@ -957,7 +1639,10 @@ void on_init()
     Unity::HookInput();
 #endif
 
-    g_Image = Il2cpp::GetAssembly("Assembly-CSharp")->getImage();
+    auto csharp = Il2cpp::GetAssembly("Assembly-CSharp");
+    g_Image = csharp ? csharp->getImage() : nullptr;
+    if (!g_Image)
+        LOGW("Assembly-CSharp not found — classes tab will start empty");
     auto images = Il2cpp::GetImages();
     Tool::Init(g_Image, images);
 
@@ -977,8 +1662,15 @@ void on_init()
     LOGD("SORTING");
     std::sort(g_Methods.begin(), g_Methods.end(),
               [](const auto &a, const auto &b) { return a->methodPointer < b->methodPointer; });
-    LOGPTR(g_Methods.front()->methodPointer);
-    LOGPTR(g_Methods.back()->methodPointer);
+    if (!g_Methods.empty())
+    {
+        LOGPTR(g_Methods.front()->methodPointer);
+        LOGPTR(g_Methods.back()->methodPointer);
+    }
+    else
+    {
+        LOGW("No methods with code found — tracer/disassembler will be empty");
+    }
     LOGD("SORTED");
     LOGD("HOOKED!");
 }
@@ -1001,6 +1693,41 @@ extern int glWidth;
 extern int glHeight;
 extern "C"
 {
+    // REDESIGN §1 Lapisan B/C — touch bridge Java -> native, mode demo/APK
+    // SAJA (useJava). Mode inject TIDAK PERNAH memanggil ini: di sana input
+    // lewat hook libinput (myInput) dan jalur ini tidak dipakai.
+    // `action` = MotionEvent mentah: ACTION_DOWN=0, ACTION_UP=1,
+    // ACTION_MOVE=2, ACTION_CANCEL=3. Dipanggil dari GlViewWrapper /
+    // SurfaceViewWrapper.onTouchEvent (pointer pertama saja).
+    // Guard GetCurrentContext() wajib karena sentuhan bisa datang sebelum
+    // setupMenu() membuat context.
+    JNIEXPORT void JNICALL Java_imgui_il2cpp_tool_NativeMethods_onTouchEvent(
+        JNIEnv *env, jclass clazz, jint action, jfloat x, jfloat y)
+    {
+        (void)env;
+        (void)clazz;
+        if (ImGui::GetCurrentContext() == nullptr)
+            return;
+        ImGuiIO &io = ImGui::GetIO();
+        io.AddMouseSourceEvent(ImGuiMouseSource_TouchScreen);
+        // down = ACTION_DOWN (0) atau ACTION_MOVE (2, jari masih menempel);
+        // up   = ACTION_UP (1) / ACTION_CANCEL (3).
+        const bool down = (action == 0 || action == 2);
+        const bool up = (action == 1 || action == 3);
+        if (down)
+        {
+            io.AddMousePosEvent((float)x, (float)y);
+            io.AddMouseButtonEvent(0, true);
+        }
+        else if (up)
+        {
+            io.AddMousePosEvent((float)x, (float)y);
+            io.AddMouseButtonEvent(0, false);
+            io.AddMousePosEvent(-1, -1); // seperti Unity.cpp saat touch Ended
+        }
+        // (ACTION_MOVE hanya memposisikan + menahan tombol dari ACTION_DOWN.)
+    }
+
     JNIEXPORT void JNICALL Java_imgui_il2cpp_tool_NativeMethods_onDrawFrame(JNIEnv *env, jclass clazz)
     {
         internalDrawMenu(glWidth, glHeight);
@@ -1041,7 +1768,15 @@ extern "C"
             g_activityRef = nullptr;
         }
         if (activity)
+        {
             g_activityRef = env->NewGlobalRef(activity);
+            // Daftarkan JavaVM + Activity untuk Copy/Export generator
+            // (ClipboardHelper / getExternalFilesDir). Tanpa ini Copy gagal
+            // dan Export jatuh kembali ke getDataPath().
+            JavaVM *vm = nullptr;
+            if (env->GetJavaVM(&vm) == JNI_OK && vm)
+                ModMenuGenerator::SetJavaBridge(vm, activity);
+        }
     }
 
     // Called by MainActivity.installOpencode (OpencodeInstaller callbacks):
@@ -1060,6 +1795,48 @@ extern "C"
             g_opencodeInstallStatus = s;
         }
         env->ReleaseStringUTFChars(status, s);
+    }
+
+    // Called by AgentsMdPicker.onActivityResult (SAF pick): forwards the
+    // picked AGENTS.md (real app-private path + display path) to native.
+    JNIEXPORT void JNICALL Java_imgui_il2cpp_tool_AgentsMdPicker_setAgentsMdPath(JNIEnv *env, jclass clazz,
+                                                                                jstring realPath, jstring displayPath)
+    {
+        if (!env || !realPath)
+            return;
+        const char *r = env->GetStringUTFChars(realPath, nullptr);
+        if (!r)
+            return;
+        std::string display;
+        if (displayPath)
+        {
+            const char *d = env->GetStringUTFChars(displayPath, nullptr);
+            if (d)
+            {
+                display = d;
+                env->ReleaseStringUTFChars(displayPath, d);
+            }
+        }
+        AiAgent::SetAgentsMdPath(r, display.empty() ? r : display);
+        env->ReleaseStringUTFChars(realPath, r);
+    }
+
+    // (JNI setLocalBinaryPath DIHAPUS 30 Nov 12:xx WIB — fitur binary
+    // AI lokal dibatalkan oleh koreksi user 12:02 WIB.)
+
+    // Called by LuaScriptPicker.onActivityResult (SAF pick, 0xA103):
+    // forwards the picked .lua script (real app-private path). The Lua
+    // tab picks it up next frame via TakePickedLuaPath().
+    JNIEXPORT void JNICALL Java_imgui_il2cpp_tool_LuaScriptPicker_setLuaScriptPath(JNIEnv *env, jclass clazz,
+                                                                                  jstring realPath)
+    {
+        if (!env || !realPath)
+            return;
+        const char *r = env->GetStringUTFChars(realPath, nullptr);
+        if (!r)
+            return;
+        SetPickedLuaPath(r);
+        env->ReleaseStringUTFChars(realPath, r);
     }
 }
 __attribute__((constructor)) void lib_main()

@@ -1,6 +1,7 @@
 
 #include "ImGui.h"
 #include "Menu/Theme.h"
+#include "Menu/AnimatedBg.h"
 #include "KittyMemory/KittyMemory.h"
 #include "dobby.h"
 #include "Includes/Utils.h"
@@ -110,12 +111,31 @@ void setupMenu()
     // int systemScale = (1.0 / glWidth) * glWidth;
     // ImFontConfig font_cfg;
     // font_cfg.SizePixels = systemScale * 22.0f;
-    io.Fonts->AddFontFromMemoryTTF(Roboto_Regular, sizeof(Roboto_Regular), 40.0f);
+    // Font size from screen width (REDESIGN §2/§5), not a fixed 40px:
+    //   fontPx = clamp(width * 0.045, 28, 44)
+    //   720px phone  -> ~32px | 1080px -> ~44px (capped) | tablet/landscape
+    //   wide screens also cap at 44px. glWidth is already set by the
+    //   caller (swapbuffers_hook / onSurfaceChanged) before setupMenu().
+    //   Fallback 40px if the size is not known yet.
+    float fontPx = 40.0f;
+    if (glWidth > 0)
+    {
+        fontPx = (float)glWidth * 0.045f;
+        if (fontPx < 28.0f)
+            fontPx = 28.0f;
+        if (fontPx > 44.0f)
+            fontPx = 44.0f;
+    }
+    io.Fonts->AddFontFromMemoryTTF(Roboto_Regular, sizeof(Roboto_Regular), fontPx);
 
-    // Dark premium theme (Graphite Gold by default; the saved preset is
-    // applied from Main.cpp once the config is loaded).
-    Theme::Apply(ImGui::GetStyle(), Theme::Preset::GraphiteGold);
-    ImGui::GetStyle().ScaleAllSizes(2);
+    // Royal Violet is the 1.0-dev default (REDESIGN §4); the saved preset
+    // is applied from Main.cpp once the config is loaded.
+    Theme::Apply(ImGui::GetStyle(), Theme::Preset::RoyalViolet);
+    // Scale style sizes proportionally to the font (fontPx / 40px reference)
+    // instead of the old raw ScaleAllSizes(2): the old code stacked a 40px
+    // font on top of 2x padding/spacing, which is why the 360px-wide window
+    // looked blown up. ApplyTouchSizing below only raises floors.
+    ImGui::GetStyle().ScaleAllSizes(fontPx / 40.0f);
     Theme::ApplyTouchSizing(ImGui::GetStyle());
 
     if (onInitAddr)
@@ -133,7 +153,37 @@ void internalDrawMenu(int width, int height)
     ImGui_ImplAndroid_NewFrame(width, height);
     ImGui::NewFrame();
 
-    ImGui::SetNextWindowSize(ImVec2((float)width / 2, (float)height / 2), ImGuiCond_Once);
+    // Animated background (REDESIGN §10, Menu/AnimatedBg.cpp): drawn into
+    // the background draw list BEFORE the menu window, so it sits behind
+    // everything. The accent comes from the currently applied theme style
+    // (ImGuiCol_PlotLines == theme accent in Theme::Apply), so the
+    // background always follows the active preset. Pointer repulsion uses
+    // the mouse position only while the pointer is down (the Java->native
+    // touch bridge feeds io.MousePos / MouseDown — REDESIGN §1 layer B);
+    // otherwise particles just drift.
+    // The window border colour is updated per frame here because ImGui
+    // has no animated border slot (RGB / Pulse / Comet / Gradient styles).
+    {
+        ImGuiIO &io = ImGui::GetIO();
+        const ImVec4 accent = ImGui::GetStyle().Colors[ImGuiCol_PlotLines];
+        const ImVec2 pointer =
+            io.MouseDown[0] ? io.MousePos : ImVec2(-1.0f, -1.0f);
+        AnimatedBg::Draw(ImGui::GetBackgroundDrawList(), ImVec2(0.0f, 0.0f),
+                         io.DisplaySize, accent, io.DeltaTime, pointer);
+        ImGui::GetStyle().Colors[ImGuiCol_Border] = AnimatedBg::BorderColor(
+            (float)ImGui::GetTime(), accent,
+            Theme::BorderAlphaFor(Theme::CurrentPreset()));
+    }
+
+    // Responsive window size (REDESIGN §2/§5) — never width/2 again:
+    //   portrait  -> 92% wide x 82% tall
+    //   landscape -> 88% wide x 90% tall
+    // ImGuiCond_Once: the user can still resize/move afterwards, and
+    // Main.cpp (draw_thread) owns the fullscreen / reset sizes.
+    const bool landscape = width > height;
+    const float winW = (float)width * (landscape ? 0.88f : 0.92f);
+    const float winH = (float)height * (landscape ? 0.90f : 0.82f);
+    ImGui::SetNextWindowSize(ImVec2(winW, winH), ImGuiCond_Once);
     menuAddress();
 
     ImGui::Render();
