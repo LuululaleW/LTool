@@ -370,7 +370,9 @@ struct Il2CppString : Il2CppObject
 
     std::string to_string();
 
-    const char *to_char();
+    // NOTE: to_char() sengaja TIDAK dideklarasikan di sini — deklarasi tanpa
+    // definisi pernah mematahkan link (CI fix round 2: undefined symbol
+    // Il2CppString::to_char() dari Inspector.cpp). Pakai to_string().
 };
 
 template <typename T>

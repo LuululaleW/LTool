@@ -121,7 +121,10 @@ std::vector<FieldRow> InspectObject(Il2CppObject *obj, Il2CppClass *klass)
             {
                 row.isString = true;
                 auto *s = field->getValue<Il2CppString *>(obj);
-                row.valueText = (s && s->to_char()) ? s->to_char() : "(null)";
+                // NOTE: Il2CppString::to_char() tidak ada definisinya (hanya deklarasi
+                // di il2cpp-class.h) — pakai to_string() yang sudah terdefinisi dan
+                // dipakai di seluruh codebase (Il2cpp.cpp, ClassesTab.cpp, LuaRunner.cpp).
+                row.valueText = s ? s->to_string() : "(null)";
             }
             else if (type && type->isObject())
             {
