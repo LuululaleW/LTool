@@ -1,0 +1,48 @@
+{
+  "version": "1.0.0",
+  "version_code": 10000,
+  "module_id": "zygisk_libtool_classic",
+  "files": {
+    "payload/arm64-v8a.so": {
+      "class": "ELF64",
+      "machine": 183,
+      "load_alignments": [
+        16384,
+        16384,
+        16384
+      ],
+      "sha256": "82cff9d1752c4d432447ffe5945ddb89b42ab688b684d74237c3923b21c5652d",
+      "bytes": 9168816
+    },
+    "zygisk/arm64-v8a.so": {
+      "class": "ELF64",
+      "machine": 183,
+      "load_alignments": [
+        16384,
+        16384,
+        16384
+      ],
+      "sha256": "1125cf60fe51ee959ba9e4e5bdc907f7d6eb64b1d1e04ab04cd172c50718ac26",
+      "bytes": 69872
+    },
+    "zygisk/x86_64.so": {
+      "class": "ELF64",
+      "machine": 62,
+      "load_alignments": [
+        16384,
+        16384,
+        16384
+      ],
+      "sha256": "9458ac7a99708773efb8615bd3cd5e26b2e42b9964c19143453b904008e0aa10",
+      "bytes": 72352
+    }
+  },
+  "zip": "/home/runner/work/LTool/LTool/dist/LibTool-Classic-MultiEngine-1.0.0.zip",
+  "zip_sha256": "45e1f4b7ab7c9e26f2eb8a5aa4a9ad19ca6f63af0c92dbc77d9dc27a9f37131b",
+  "zip_crc": "pass",
+  "immutable_checksums": "pass",
+  "action_and_webui": "included",
+  "source_reference": "LibTool-Classic-MultiEngine-1.0.0-source",
+  "installed": false,
+  "runtime_tested": false
+}
