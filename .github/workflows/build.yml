@@ -31,13 +31,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - uses: android-actions/setup-android@v3
-
       - name: Locate or install NDK
         shell: bash
         run: |
           set -euo pipefail
           SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          if ! command -v sdkmanager >/dev/null 2>&1; then
+            SDKMANAGER="$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | sort -V | tail -1 || true)"
+            [ -n "$SDKMANAGER" ] || { echo "sdkmanager not found" >&2; exit 1; }
+            export PATH="$(dirname "$SDKMANAGER"):$PATH"
+          fi
           yes | sdkmanager --licenses >/dev/null || true
           NDK_DIR="$(ls -d "$SDK"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
           if [ -z "$NDK_DIR" ]; then
