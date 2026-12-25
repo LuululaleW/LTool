@@ -1,0 +1,58 @@
+# LibTool Classic (Multi-Engine) 1.0.0 — Zygisk module
+
+The LibTool Classic ARM64 library is packaged with the Zygisk loader and an
+app-selection WebUI. The injected payload is arm64-v8a only; 32-bit instances
+are rejected by the installer. x86_64 emulators with an ARM64 NativeBridge
+(Nox, MuMu) load the same ARM64 payload through the x86_64 loader shim.
+See [CHANGELOG.md](CHANGELOG.md) inside the module ZIP for changes.
+
+## Install
+
+1. Flash `LibTool-Classic-MultiEngine-1.0.0.zip` in KernelSU (or a compatible
+   manager). The installer uses the existing KsuWebUI Standalone app or installs
+   the packaged APK from `webui/KsuWebUI.apk`.
+2. If a Zygisk provider is already active, the installer uses it. On supported
+   KernelSU or Magisk setups without a provider, the installer downloads and
+   verifies Zygisk Next 1.5.3 and installs it as a separate module. This step
+   needs Internet access and `curl` on Android.
+3. Reboot once and open **Action** or **WebUI**. Grant KsuWebUI root access if
+   prompted.
+4. Select the apps, press **Lưu** (Save), then close and reopen the selected app.
+   The installer preserves `targets.txt` and `delay.txt` on upgrade.
+
+Zygisk Next requires Android 8 or newer, a supported 64-bit instance, and one
+root manager. It requires KernelSU kernel 10940 / ksud 11575 or newer, or Magisk
+26402 or newer with built-in Zygisk disabled. If the download failed on an
+eligible device, retry from the Zygisk card in the WebUI.
+
+## WebUI and configuration
+
+- **App list**: installed user packages (`pm list packages -3`) with labels from
+  the manager API or `webui/app-labels.dex`; filter by name or package.
+- **Extra targets**: additional exact process names, one per line or
+  space-separated (`configure.sh` accepts `[A-Za-z0-9_.:]`).
+- **Delay**: startup delay 0–180 seconds (`configure.sh --delay N`, stored in
+  `delay.txt`; default 15).
+- **Clear**: `configure.sh --clear` empties the selection.
+- **Open**: saves the selection and launches the single selected app.
+- **Zygisk provider card**: shows provider state and can install Zygisk Next
+  when the manager allows it.
+
+Shell API (adb or terminal):
+`sh /data/adb/modules/zygisk_libtool_classic/configure.sh` prints targets,
+`--clear` clears them, `--delay N` sets the delay, `--get-delay` prints it.
+
+## Runtime notes
+
+- The menu is an activity-owned transparent GLSurfaceView with its own OpenGL
+  ES 3 context on Android 8+. If surface attachment fails, startup falls back
+  to the checked EGL hook. Java attachment failures are logged under
+  `LibToolRewrite`.
+- Engine detection covers IL2CPP, Unreal, Godot, Cocos2d-x, Mono, Haxe/Lime,
+  LibGDX, Defold, GameMaker, Ethanon, NativeActivity and raw ELF.
+- The payload targets ARM64 games; target apps must be arm64-compatible.
+
+## Build from source
+
+This file is copied into the module ZIP as `README.txt`. Full build and
+packaging instructions live in the repository `README.txt` and `docs/BUILD_DESIGN.md`.

@@ -1,0 +1,6 @@
+id=zygisk_libtool_classic
+name=LibTool Classic (Multi-Engine)
+version=1.0.0
+versionCode=10000
+author=Local source build
+description=Classic LibTool (Tools, Scripting, Explorer, Patches, Tracer, Dumper, Settings) with Multi-Engine support (IL2CPP, Unreal 4/5, Godot, Cocos2d-x, GameMaker, Mono, Ethanon, raw ELF). No AI, Bot, or Mod Menu.
