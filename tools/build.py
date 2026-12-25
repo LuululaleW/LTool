@@ -69,7 +69,14 @@ def ndk_build(ndk, project, build_script, obj_name, libs_out):
         "NDK_OUT": str(BUILD / obj_name),
         "NDK_LIBS_OUT": str(libs_out),
     })
-    run([binary, "-j", str(os.cpu_count() or 2)], cwd=project, env=env)
+    run([
+        binary, "-j", str(os.cpu_count() or 2),
+        "NDK_PROJECT_PATH=null",
+        f"APP_BUILD_SCRIPT={build_script}",
+        f"NDK_APPLICATION_MK={project / 'Application.mk'}",
+        f"NDK_OUT={BUILD / obj_name}",
+        f"NDK_LIBS_OUT={libs_out}",
+    ], cwd=project, env=env)
 
 
 def copy_artifact(source, target):
