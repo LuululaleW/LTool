@@ -7,18 +7,24 @@ sys.path.insert(0, str(ROOT / "tools"))
 import package_zygisk as package
 
 LOADERS = [
-    ("zygisk-loader/build/libs/arm64-v8a/libLoader.so", 183),
-    ("zygisk-loader/build/libs/x86_64/libLoader.so", 62),
+    ("artifacts/zygisk/arm64-v8a/libLoader.so", "zygisk-loader/build/libs/arm64-v8a/libLoader.so", 183),
+    ("artifacts/zygisk/x86_64/libLoader.so", "zygisk-loader/build/libs/x86_64/libLoader.so", 62),
 ]
 
 
 def test_loaders():
-    for relative, machine in LOADERS:
-        data = (ROOT / relative).read_bytes()
+    for built, prebuilt, machine in LOADERS:
+        path = ROOT / built
+        if not path.is_file():
+            path = ROOT / prebuilt
+        data = path.read_bytes()
         info = package.elf(data, machine)
         assert info["bytes"] == len(data)
         assert info["sha256"] == package.digest(data)
-    data = (ROOT / LOADERS[0][0]).read_bytes()
+    arm64 = ROOT / LOADERS[0][0]
+    if not arm64.is_file():
+        arm64 = ROOT / LOADERS[0][1]
+    data = arm64.read_bytes()
     try:
         package.elf(data, 62)
     except ValueError:
