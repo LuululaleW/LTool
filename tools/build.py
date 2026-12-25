@@ -61,14 +61,15 @@ def find_sdk(explicit):
 def ndk_build(ndk, project, build_script, obj_name, libs_out):
     binary = ndk / ("ndk-build.cmd" if os.name == "nt" else "ndk-build")
     env = os.environ.copy()
+    env.pop("APP_PROJECT_PATH", None)
     env.update({
-        "NDK_PROJECT_PATH": str(project),
+        "NDK_PROJECT_PATH": "null",
         "APP_BUILD_SCRIPT": str(build_script),
         "NDK_APPLICATION_MK": str(project / "Application.mk"),
         "NDK_OUT": str(BUILD / obj_name),
         "NDK_LIBS_OUT": str(libs_out),
     })
-    run([binary, "-C", project, "-j", str(os.cpu_count() or 2)], cwd=project, env=env)
+    run([binary, "-j", str(os.cpu_count() or 2)], cwd=project, env=env)
 
 
 def copy_artifact(source, target):
